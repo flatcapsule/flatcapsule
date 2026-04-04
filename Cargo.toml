@@ -1,0 +1,10 @@
+[package]
+name = "flatcapsule"
+version = "0.1.0"
+edition = "2024"
+authors = ["Ruan Formigoni <ruanformigoni@gmail.com>"]
+license = "Apache-2.0"
+description = "Bring host-native GPU acceleration and sound to any self-contained Linux bundle."
+repository = "https://github.com/flatimage/flatcapsule"
+
+[dependencies]
