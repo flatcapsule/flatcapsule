@@ -8,3 +8,5 @@ description = "Bring host-native GPU acceleration and sound to any self-containe
 repository = "https://github.com/flatimage/flatcapsule"
 
 [dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
