@@ -1,8 +1,9 @@
 //! Probes the graphics cards the host presents: where each card answers as a
-//! device, which driver the kernel bound to it, and the numeric maker and model
-//! identity it advertises. Every fact is read from the device directory and the
-//! metadata the kernel publishes beside it, so the probe writes nothing and
-//! loads no code from the host.
+//! device, which driver the kernel bound to it, the numeric maker and model
+//! identity it advertises, and which userspace driver world is expected to
+//! drive it. Every fact is read from the device directory and the metadata the
+//! kernel publishes beside it, so the probe writes nothing and loads no code
+//! from the host.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,39 +11,46 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 /// Everything the host can tell us about one graphics card without touching the
-/// GPU: where its device node is, what the kernel says is driving it, and who
-/// made it. A card the host publishes nothing about is still held here, with
-/// neutral values, so the report can state the card's existence even when it has
-/// nothing else to say about it.
+/// GPU: where its device node is, what the kernel says is driving it, who made
+/// it, and which vendor's userspace is expected to talk to it. A card the kernel
+/// exposes but flatcapsule doesn't recognize is still captured here, with an
+/// unknown userspace world, so the inspection can report the card's existence
+/// even when it has nothing else to say about it.
 #[derive(Debug, Clone)]
 pub struct DriCard {
   /// Where this card answers as a device — the node a program would open to talk
   /// to it.
   pub path: PathBuf,
   /// The driver the kernel reports as bound to the card. Empty when the host
-  /// exposes no such binding, which is the signal that this is unusual hardware
-  /// not advertising the standard identity.
+  /// exposes no such binding — the signal that this is unusual hardware not
+  /// advertising the standard identity, which leaves the userspace world
+  /// unrecognized.
   pub kernel_driver: String,
   /// The numeric maker identity the card advertises, zero when the host offers
   /// none. Kept raw so the report can both name the vendor and show the number.
   pub vendor_id: u16,
-  /// A short, human-friendly maker name resolved from the numeric identity, so
-  /// the report needn't. Reads as unknown for any maker outside the small set
-  /// worth naming.
+  /// A short, human-friendly maker name resolved from the numeric identity, so the
+  /// report needn't. Reads as unknown for any maker outside the small set worth
+  /// naming.
   pub vendor_name: &'static str,
   /// The numeric model identity the card advertises, zero when the host offers
   /// none. Shown alongside the vendor for users matching a specific board.
   pub device_id: u16,
+  /// The userspace driver world expected to drive this card, named from the
+  /// kernel driver bound to it. Reads as unknown when that name reveals no
+  /// world worth naming, since pointing a reader at the wrong userspace would
+  /// send them hunting for a stack their card never uses.
+  pub userspace: &'static str,
 }
 
 impl DriCard {
   /// Discovers every real graphics card the host presents and what's known about
   /// each. Where `analyze gpu` begins — the cards it returns are the cards the
-  /// report describes. Only true display devices are counted; the device
-  /// directory also lists render-only and connector aliases, left out so one
-  /// physical card isn't reported many times. A host with no graphics device
-  /// yields an empty result, not an error. Cards come back in a stable order so
-  /// repeated runs read identically.
+  /// report describes. Only true display devices are counted; the device directory
+  /// also lists render-only and connector aliases, left out so one physical card
+  /// isn't reported many times. A host with no graphics device yields an empty
+  /// result, not an error. Cards come back in a stable order so repeated runs read
+  /// identically.
   pub fn enumerate() -> Result<Vec<DriCard>> {
     let path_dir_dri = Path::new("/dev/dri");
     if !path_dir_dri.exists() {
@@ -71,10 +79,11 @@ impl DriCard {
   }
 
   /// Assembles one card's full picture from what the host publishes alongside its
-  /// device node: the bound kernel driver, the maker and model identity, and a
-  /// friendly vendor name. Every piece is best-effort — a card that publishes
-  /// nothing still yields a complete record with neutral values, so discovery
-  /// never discards a device just because the host was sparing with metadata.
+  /// device node: maker and model identity, the bound kernel driver, a friendly
+  /// vendor name, and the userspace world that driver reveals. Every piece is
+  /// best-effort — a card that publishes nothing still yields a complete record
+  /// with neutral values, so discovery never discards a device just because the
+  /// host was sparing with metadata.
   fn from_sysfs(path_card: PathBuf, path_dir_sys: &Path) -> DriCard {
     let vendor_id = Self::id_pci_read(&path_dir_sys.join("vendor")).unwrap_or(0);
     let device_id = Self::id_pci_read(&path_dir_sys.join("device")).unwrap_or(0);
@@ -86,12 +95,14 @@ impl DriCard {
       Err(_) => String::new(),
     };
     let vendor_name = Self::name_pci_vendor(vendor_id);
+    let userspace = Self::name_userspace_driver(&kernel_driver);
     DriCard {
       path: path_card,
       kernel_driver,
       vendor_id,
       vendor_name,
       device_id,
+      userspace,
     }
   }
 
@@ -106,9 +117,9 @@ impl DriCard {
   }
 
   /// Turns a card's numeric maker identity into a readable name for the report.
-  /// Only makers worth recognizing on sight are named; any other identity reads
-  /// as unknown rather than a guess, since a wrong name in a diagnostic is worse
-  /// than an honest blank.
+  /// Only makers worth recognizing on sight are named; any other identity reads as
+  /// unknown rather than a guess, since a wrong name in a diagnostic is worse than
+  /// an honest blank.
   fn name_pci_vendor(id: u16) -> &'static str {
     match id {
       0x10de => "NVIDIA",
@@ -117,6 +128,29 @@ impl DriCard {
       0x1af4 => "Red Hat (virtio)",
       0x15ad => "VMware",
       0x13b5 => "ARM",
+      _ => "unknown",
+    }
+  }
+
+  /// Names the userspace driver world expected to drive a card, from the kernel
+  /// driver the host bound to it. The proprietary world is recognized by its own
+  /// driver names; every other name is offered to the open-source project, whose
+  /// answer names the project and the one member of it that name reveals, since
+  /// a family can be served by an older and a newer kernel driver at once. A
+  /// name revealing neither world reads as unknown rather than the nearest
+  /// family, since sending a reader after the wrong userspace is worse than an
+  /// honest blank.
+  fn name_userspace_driver(kernel_driver: &str) -> &'static str {
+    match kernel_driver {
+      "nvidia" | "nvidia_drm" => "NVIDIA proprietary",
+      "i915" | "xe" => "Mesa intel",
+      "amdgpu" | "radeon" => "Mesa radeon",
+      "nouveau" => "Mesa nouveau",
+      "virtio_gpu" => "Mesa virtio",
+      "vmwgfx" => "Mesa vmwgfx",
+      "panfrost" => "Mesa panfrost",
+      "msm" => "Mesa freedreno",
+      "vc4" | "v3d" => "Mesa broadcom",
       _ => "unknown",
     }
   }
@@ -143,5 +177,39 @@ mod tests {
     // identity gets the same honest answer.
     assert_eq!(DriCard::name_pci_vendor(0x1234), "unknown");
     assert_eq!(DriCard::name_pci_vendor(0), "unknown");
+  }
+
+  #[test]
+  fn name_userspace_driver_names_every_world() {
+    assert_eq!(DriCard::name_userspace_driver("nvidia"), "NVIDIA proprietary");
+    assert_eq!(DriCard::name_userspace_driver("nvidia_drm"), "NVIDIA proprietary");
+    assert_eq!(DriCard::name_userspace_driver("i915"), "Mesa intel");
+    assert_eq!(DriCard::name_userspace_driver("amdgpu"), "Mesa radeon");
+    assert_eq!(DriCard::name_userspace_driver("nouveau"), "Mesa nouveau");
+    assert_eq!(DriCard::name_userspace_driver("virtio_gpu"), "Mesa virtio");
+    // The virtual card is shown under the kernel driver's own name, not the
+    // vendor's, since that is what a reader looking for it will have seen.
+    assert_eq!(DriCard::name_userspace_driver("vmwgfx"), "Mesa vmwgfx");
+    assert_eq!(DriCard::name_userspace_driver("panfrost"), "Mesa panfrost");
+    assert_eq!(DriCard::name_userspace_driver("msm"), "Mesa freedreno");
+    assert_eq!(DriCard::name_userspace_driver("vc4"), "Mesa broadcom");
+  }
+
+  #[test]
+  fn name_userspace_driver_reads_one_family_through_either_kernel_driver() {
+    // A hardware family served by an older and a newer kernel driver is one
+    // family still, so both names have to land on the same answer.
+    assert_eq!(DriCard::name_userspace_driver("radeon"), DriCard::name_userspace_driver("amdgpu"));
+    assert_eq!(DriCard::name_userspace_driver("v3d"), DriCard::name_userspace_driver("vc4"));
+    assert_eq!(DriCard::name_userspace_driver("xe"), DriCard::name_userspace_driver("i915"));
+  }
+
+  #[test]
+  fn name_userspace_driver_admits_what_it_cannot_name() {
+    // A driver belonging to no known world reads as unknown rather than being
+    // forced into the nearest family, and a card with nothing bound to it at
+    // all gets the same answer, since an absent name reveals nothing.
+    assert_eq!(DriCard::name_userspace_driver("floppy"), "unknown");
+    assert_eq!(DriCard::name_userspace_driver(""), "unknown");
   }
 }

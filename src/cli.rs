@@ -35,7 +35,7 @@ pub enum Cmd {
 #[derive(Subcommand)]
 pub enum AnalyzeAction {
   /// Inspect the host's GPU side: the cards present, and each one's kernel
-  /// driver, maker and model.
+  /// driver, maker, model and expected userspace driver.
   Gpu,
 }
 
@@ -67,6 +67,7 @@ fn cards_print(cards: &[DriCard]) {
     println!("analyze.gpu.{i}.device_id=0x{:04x}", card.device_id);
     println!("analyze.gpu.{i}.kernel_driver={}", card.kernel_driver);
     println!("analyze.gpu.{i}.path={}", card.path.display());
+    println!("analyze.gpu.{i}.userspace={}", card.userspace);
     println!("analyze.gpu.{i}.vendor_id=0x{:04x}", card.vendor_id);
     println!("analyze.gpu.{i}.vendor_name={}", card.vendor_name);
   }
