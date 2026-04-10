@@ -126,7 +126,12 @@ impl DriCard {
       0x1002 => "AMD",
       0x8086 => "Intel",
       0x1af4 => "Red Hat (virtio)",
+      0x1b36 => "Red Hat (qemu)",
       0x15ad => "VMware",
+      0x14e4 => "Broadcom",
+      0x17cb => "Qualcomm",
+      0x106b => "Apple",
+      0x1414 => "Microsoft",
       0x13b5 => "ARM",
       _ => "unknown",
     }
@@ -166,7 +171,12 @@ mod tests {
     assert_eq!(DriCard::name_pci_vendor(0x1002), "AMD");
     assert_eq!(DriCard::name_pci_vendor(0x8086), "Intel");
     assert_eq!(DriCard::name_pci_vendor(0x1af4), "Red Hat (virtio)");
+    assert_eq!(DriCard::name_pci_vendor(0x1b36), "Red Hat (qemu)");
     assert_eq!(DriCard::name_pci_vendor(0x15ad), "VMware");
+    assert_eq!(DriCard::name_pci_vendor(0x14e4), "Broadcom");
+    assert_eq!(DriCard::name_pci_vendor(0x17cb), "Qualcomm");
+    assert_eq!(DriCard::name_pci_vendor(0x106b), "Apple");
+    assert_eq!(DriCard::name_pci_vendor(0x1414), "Microsoft");
     assert_eq!(DriCard::name_pci_vendor(0x13b5), "ARM");
   }
 
