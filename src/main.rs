@@ -4,8 +4,12 @@
 
 use clap::Parser;
 
+mod arch;
+mod avail;
 mod cli;
 mod dri;
+mod shared_object;
+mod tree;
 
 /// Parses the command line and runs the chosen command, handing its result back
 /// as the program's own.
