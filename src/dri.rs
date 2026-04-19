@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::arch::Arch;
+
 /// The libraries an Intel card expects: the Mesa Vulkan driver
 /// built for that hardware, beside the two GL entry points.
 const SONAMES_INTEL: &[&str] = &["libvulkan_intel.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0"];
@@ -178,6 +180,26 @@ impl DriCard {
       0x13b5 => "ARM",
       _ => "unknown",
     }
+  }
+
+  /// Reads the NVIDIA proprietary driver's release for the report. NVIDIA encodes
+  /// it in the real filename its management library points at, so the version is
+  /// read straight from where the host's link leads, not by loading code. The
+  /// first of the architecture's library locations to yield a real release wins; a
+  /// host without the proprietary stack, or whose link carries no real version,
+  /// has no version to report, which the card record renders as the field absent.
+  pub fn version_nvidia_read(arch: &Arch, path_dir_host: &Path) -> Option<String> {
+    for dir in arch.search_dirs {
+      let path_link = path_dir_host.join(dir).join("libnvidia-ml.so.1");
+      if let Ok(target) = fs::read_link(&path_link) {
+        let name = target.file_name()?.to_string_lossy().into_owned();
+        let version = name.strip_prefix("libnvidia-ml.so.")?;
+        if !version.is_empty() && version != "1" {
+          return Some(version.to_string());
+        }
+      }
+    }
+    None
   }
 }
 

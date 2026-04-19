@@ -109,6 +109,9 @@ fn cards_print(cards: &[AnalyzeCard]) {
       println!("analyze.gpu.{i}.archs.{j}.tuple={}", entry.tuple);
     }
     println!("analyze.gpu.{i}.device_id={}", card.device_id);
+    if let Some(version) = &card.driver_version {
+      println!("analyze.gpu.{i}.driver_version={version}");
+    }
     println!("analyze.gpu.{i}.kernel_driver={}", card.kernel_driver);
     println!("analyze.gpu.{i}.path={}", card.path);
     println!("analyze.gpu.{i}.userspace={}", card.userspace);

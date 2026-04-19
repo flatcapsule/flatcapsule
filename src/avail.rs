@@ -65,6 +65,11 @@ pub struct AnalyzeCard {
   pub archs: Vec<EntryAnalyzeCard>,
   /// The card's model identity, as readable text.
   pub device_id: String,
+  /// The NVIDIA driver release, only for a proprietary-stack card whose release
+  /// could be read from the host. For every other card — and a proprietary card
+  /// whose release couldn't be read — there's nothing to show, and the field is
+  /// omitted rather than shown empty.
+  pub driver_version: Option<String>,
   /// The driver the kernel bound to this card.
   pub kernel_driver: String,
   /// Where the card answers as a device, as readable text.
@@ -83,7 +88,9 @@ impl AnalyzeCard {
   /// across every requested architecture. The results are pruned to the
   /// architectures that carry something for this card, so the report doesn't
   /// clutter a 64-bit host with empty 32-bit rows; a card with unrecognized
-  /// userspace contributes no results, only its identity.
+  /// userspace contributes no results, only its identity. For a proprietary-stack
+  /// card, the driver release is read from the first architecture that can supply
+  /// it.
   pub fn from_dri(card: &DriCard, arches: &[&'static Arch], path_dir_host: &Path) -> AnalyzeCard {
     let archs: Vec<EntryAnalyzeCard> = if matches!(card.userspace, UserspaceDriver::Unknown) {
       Vec::new()
@@ -101,9 +108,18 @@ impl AnalyzeCard {
         .collect()
     };
 
+    let driver_version = if matches!(card.userspace, UserspaceDriver::NvidiaProprietary) {
+      arches
+        .iter()
+        .find_map(|arch| DriCard::version_nvidia_read(arch, path_dir_host))
+    } else {
+      None
+    };
+
     AnalyzeCard {
       archs,
       device_id: format!("0x{:04x}", card.device_id),
+      driver_version,
       kernel_driver: card.kernel_driver.clone(),
       path: card.path.to_string_lossy().into_owned(),
       userspace: card.userspace.label().to_string(),
