@@ -11,6 +11,8 @@
 
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::arch::Arch;
 use crate::dri::{DriCard, UserspaceDriver};
 use crate::tree::Tree;
@@ -58,7 +60,9 @@ impl ArchAvailability {
 /// One graphics card as `analyze gpu` presents it — the user-facing counterpart
 /// to the raw card probe. The probe holds machine values; this holds everything
 /// shaped for display: identities as readable text, the userspace named in words,
-/// and the per-architecture library result folded in.
+/// and the per-architecture library result folded in. What the renderer turns into
+/// the plain-text or JSON the user sees.
+#[derive(Serialize)]
 pub struct AnalyzeCard {
   /// The per-architecture library results for this card, in the order the
   /// requested architectures were given, so the report layout is predictable.
@@ -69,6 +73,7 @@ pub struct AnalyzeCard {
   /// could be read from the host. For every other card — and a proprietary card
   /// whose release couldn't be read — there's nothing to show, and the field is
   /// omitted rather than shown empty.
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub driver_version: Option<String>,
   /// The driver the kernel bound to this card.
   pub kernel_driver: String,
@@ -132,6 +137,7 @@ impl AnalyzeCard {
 /// One architecture's row in a card's report: which of the graphics libraries
 /// that card expects the host could offer for that architecture and which it
 /// couldn't. The display-ready form of one architecture's result.
+#[derive(Serialize)]
 pub struct EntryAnalyzeCard {
   /// The expected graphics libraries the host couldn't offer for this
   /// architecture — the gaps the user would hit.

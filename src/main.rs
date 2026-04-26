@@ -1,17 +1,14 @@
-//! Program entry point: parses the command line and runs the operation it names.
-//! The grammar and the dispatch live in the cli module and the host probing in
-//! the dri module, so this layer only wires the two together.
+//! Program entry point: parse the command line, run the chosen command, and
+//! translate the result into a process exit code. All real work — including
+//! command-line parsing — lives in the library, so this layer stays thin and
+//! the same machinery can run as a standalone command or be driven from
+//! another program.
 
 use std::process::ExitCode;
 
 use clap::Parser;
 
-mod arch;
-mod avail;
-mod cli;
-mod dri;
-mod shared_object;
-mod tree;
+use flatcapsule::cli::Cli;
 
 /// Parses the command line, runs the chosen command, and maps the result to an
 /// exit code: success on `Ok`, or on error print a readable message to stderr
@@ -19,7 +16,7 @@ mod tree;
 /// person or a build sees a legible message and a truthful status, not a stack
 /// trace.
 fn main() -> ExitCode {
-  match cli::Cli::parse().cmd.run() {
+  match Cli::parse().cmd.run() {
     Ok(()) => ExitCode::SUCCESS,
     Err(err) => {
       eprintln!("flatcapsule: {err:#}");

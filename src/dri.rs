@@ -296,9 +296,7 @@ pub enum MesaVariant {
   Vmware,
   /// The CPU-rendered fallback for a machine with no hardware Vulkan driver. No
   /// kernel driver reveals it, so a card report never lands here; it is named so
-  /// the family answers for every one of its members. Nothing constructs it,
-  /// which is the point, so the unused-code check is told as much.
-  #[allow(dead_code)]
+  /// the family answers for every one of its members.
   Lvp,
 }
 
