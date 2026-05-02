@@ -1,12 +1,13 @@
 //! Static, per-architecture reference data and the routines that use it.
 //!
-//! Libraries sit at locations that vary by architecture and by distribution.
-//! Reporting on a host correctly needs those locations exactly, and needs to tell
-//! one architecture's files from another's on a machine that hosts several. This
-//! module holds a fixed set of supported architectures, each with the facts the
-//! run reads — canonical name, ELF machine marking, and library search dirs —
-//! plus routines to resolve a library name against them. Read-only; walking a real
-//! directory with these facts belongs to the tree.
+//! Libraries and sound-plugin directories sit at locations that vary by
+//! architecture and by distribution. Reporting on a host correctly needs those
+//! locations exactly, and needs to tell one architecture's files from another's
+//! on a machine that hosts several. This module holds a fixed set of supported
+//! architectures, each with the facts the run reads — canonical name, ELF machine
+//! marking, and library and audio-plugin search dirs — plus routines to resolve a
+//! library name against them. Read-only; walking a real directory with these
+//! facts belongs to the tree.
 
 use std::path::Path;
 
@@ -36,8 +37,10 @@ pub struct Arch {
   /// specific first. Distributions disagree — some give each architecture its
   /// own directory, some share one flat tree — so resolving a name means trying
   /// these in turn. The per-architecture directory comes before the shared one,
-  /// so a host with both yields the correct copy. Used by the availability
-  /// diagnostics.
+  /// so a host with both yields the correct copy. The audio plugin
+  /// subdirectories are listed too, since the ALSA bridges and PipeWire support
+  /// plugins live below the flat library directory rather than in it. Used by the
+  /// availability diagnostics.
   pub search_dirs: &'static [&'static str],
 }
 
@@ -49,22 +52,76 @@ pub const ALL: &[Arch] = &[
   Arch {
     tuple: "x86_64-linux-gnu",
     elf_machine: EM_X86_64,
-    search_dirs: &["usr/lib/x86_64-linux-gnu", "usr/lib64", "usr/lib"],
+    search_dirs: &[
+      "usr/lib/x86_64-linux-gnu",
+      "usr/lib64",
+      "usr/lib",
+      "usr/lib/x86_64-linux-gnu/alsa-lib",
+      "usr/lib/x86_64-linux-gnu/pipewire-0.3/jack",
+      "usr/lib/x86_64-linux-gnu/spa-0.2/support",
+      "usr/lib/x86_64-linux-gnu/pulseaudio",
+      "usr/lib64/alsa-lib",
+      "usr/lib64/pipewire-0.3/jack",
+      "usr/lib64/spa-0.2/support",
+      "usr/lib64/pulseaudio",
+      "usr/lib/alsa-lib",
+      "usr/lib/pipewire-0.3/jack",
+      "usr/lib/spa-0.2/support",
+      "usr/lib/pulseaudio",
+    ],
   },
   Arch {
     tuple: "i386-linux-gnu",
     elf_machine: EM_386,
-    search_dirs: &["usr/lib/i386-linux-gnu", "usr/lib32", "usr/lib"],
+    search_dirs: &[
+      "usr/lib/i386-linux-gnu",
+      "usr/lib32",
+      "usr/lib",
+      "usr/lib/i386-linux-gnu/alsa-lib",
+      "usr/lib/i386-linux-gnu/pipewire-0.3/jack",
+      "usr/lib/i386-linux-gnu/spa-0.2/support",
+      "usr/lib/i386-linux-gnu/pulseaudio",
+      "usr/lib32/alsa-lib",
+      "usr/lib32/pipewire-0.3/jack",
+      "usr/lib32/spa-0.2/support",
+      "usr/lib32/pulseaudio",
+      "usr/lib/alsa-lib",
+      "usr/lib/pipewire-0.3/jack",
+      "usr/lib/spa-0.2/support",
+      "usr/lib/pulseaudio",
+    ],
   },
   Arch {
     tuple: "aarch64-linux-gnu",
     elf_machine: EM_AARCH64,
-    search_dirs: &["usr/lib/aarch64-linux-gnu", "usr/lib"],
+    search_dirs: &[
+      "usr/lib/aarch64-linux-gnu",
+      "usr/lib",
+      "usr/lib/aarch64-linux-gnu/alsa-lib",
+      "usr/lib/aarch64-linux-gnu/pipewire-0.3/jack",
+      "usr/lib/aarch64-linux-gnu/spa-0.2/support",
+      "usr/lib/aarch64-linux-gnu/pulseaudio",
+      "usr/lib/alsa-lib",
+      "usr/lib/pipewire-0.3/jack",
+      "usr/lib/spa-0.2/support",
+      "usr/lib/pulseaudio",
+    ],
   },
   Arch {
     tuple: "arm-linux-gnueabihf",
     elf_machine: EM_ARM,
-    search_dirs: &["usr/lib/arm-linux-gnueabihf", "usr/lib"],
+    search_dirs: &[
+      "usr/lib/arm-linux-gnueabihf",
+      "usr/lib",
+      "usr/lib/arm-linux-gnueabihf/alsa-lib",
+      "usr/lib/arm-linux-gnueabihf/pipewire-0.3/jack",
+      "usr/lib/arm-linux-gnueabihf/spa-0.2/support",
+      "usr/lib/arm-linux-gnueabihf/pulseaudio",
+      "usr/lib/alsa-lib",
+      "usr/lib/pipewire-0.3/jack",
+      "usr/lib/spa-0.2/support",
+      "usr/lib/pulseaudio",
+    ],
   },
 ];
 

@@ -7,6 +7,7 @@
 //! instead of carrying a root and an architecture side by side. The static facts
 //! stay with the architecture; touching a real directory with them happens here.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::arch::Arch;
@@ -45,6 +46,39 @@ impl<'a> Tree<'a> {
       let path_candidate = self.root.join(dir_search).join(soname);
       if path_candidate.is_file() && self.arch.matches_elf(&path_candidate) {
         return Some(path_candidate);
+      }
+    }
+    None
+  }
+
+  /// Finds the concrete file behind a release-shifting name: the first file in
+  /// this architecture's search locations whose name begins with the given stable
+  /// prefix and looks like a shared object, with the same wrong-architecture
+  /// marking check, so a 64-bit library isn't mistaken for the 32-bit one. Returns
+  /// the versioned filename found — the concrete thing a report shows a user. An
+  /// unreadable search location is skipped like an absent one, since a host
+  /// missing a location is normal. Nothing matching means the library is absent.
+  pub fn lib_by_prefix(&self, prefix: &str) -> Option<String> {
+    for dir_search in self.arch.search_dirs {
+      let path_dir = self.root.join(dir_search);
+      let Ok(entries) = fs::read_dir(&path_dir) else {
+        continue;
+      };
+      for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with(prefix) {
+          continue;
+        }
+        // Must look like a shared library: contains ".so" somewhere
+        // (covers `libfoo.so`, `libfoo.so.1`, `libfoo.so.1.2.3`).
+        if !(name_str.ends_with(".so") || name_str.contains(".so.")) {
+          continue;
+        }
+        let path = entry.path();
+        if path.is_file() && self.arch.matches_elf(&path) {
+          return Some(name_str.into_owned());
+        }
       }
     }
     None

@@ -1,27 +1,30 @@
-//! The per-architecture availability check, and the record the `analyze gpu`
-//! report is shaped into.
+//! The per-architecture availability check both inspections share, and the
+//! records the `analyze gpu` and `analyze audio` reports are shaped into.
 //!
 //! The same libraries can be present for one architecture and missing for another
 //! on one host — a machine may have the 64-bit stack but not its 32-bit twin — so
-//! whether the host can satisfy a card is never a single yes or no. The looking is
-//! a `Tree`'s job — an architecture viewed through the host filesystem — so the
-//! result is built over that view rather than re-pairing an architecture with a
-//! root by hand. The probe holds machine values; the record below holds everything
-//! shaped for display.
+//! whether the host can satisfy a card or a sound stack is never a single yes or
+//! no. The looking is a `Tree`'s job — an architecture viewed through the host
+//! filesystem — so the result is built over that view rather than re-pairing an
+//! architecture with a root by hand. The probes hold machine values; the records
+//! below hold everything shaped for display.
 
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::arch::Arch;
+use crate::audio::AudioServer;
 use crate::dri::{DriCard, UserspaceDriver};
+use crate::seeds;
 use crate::tree::Tree;
 
 /// The availability result for one architecture: which of a stack's expected
-/// libraries the host carries, and which it can't. (The same libraries can be
-/// present for one architecture and missing for another — a machine may have the
-/// 64-bit stack but not its 32-bit twin — so availability is never a single yes or
-/// no.)
+/// libraries the host carries, and which it can't. The common answer both the GPU
+/// and audio inspections produce internally, before reshaping it into the records
+/// the user sees. (The same libraries can be present for one architecture and
+/// missing for another — a machine may have the 64-bit stack but not its 32-bit
+/// twin — so availability is never a single yes or no.)
 #[derive(Debug, Clone)]
 pub struct ArchAvailability {
   /// Which architecture this result is about, named the way the rest of the
@@ -47,6 +50,30 @@ impl ArchAvailability {
       match tree.lib(soname) {
         Some(_) => present.push((*soname).to_string()),
         None => missing.push((*soname).to_string()),
+      }
+    }
+    ArchAvailability {
+      tuple: tree.arch().tuple.to_string(),
+      present,
+      missing,
+    }
+  }
+
+  /// For one architecture's view of the host, splits the fixed list of audio
+  /// libraries into present and missing. Audio libraries are awkward to pin down:
+  /// their filenames carry release suffixes that shift between distributions, so
+  /// each is sought by the stable part of its name. When found, the actual
+  /// versioned filename is reported as present, so the user sees the concrete
+  /// library; when not, the stable name it was sought under is reported as
+  /// missing.
+  pub fn of_audio(tree: &Tree) -> ArchAvailability {
+    let mut present: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for prefix in seeds::AUDIO_BOM {
+      if let Some(soname_found) = tree.lib_by_prefix(prefix) {
+        present.push(soname_found);
+      } else {
+        missing.push((*prefix).to_string());
       }
     }
     ArchAvailability {
@@ -157,6 +184,73 @@ impl From<ArchAvailability> for EntryAnalyzeCard {
       missing: avail.missing,
       present: avail.present,
       tuple: avail.tuple,
+    }
+  }
+}
+
+/// The `analyze audio` result: which sound server runs on this host, and how
+/// complete the audio client userspace is per requested architecture. Together
+/// they tell a user whether a real audio capture would have a server to bridge to
+/// and the libraries to bridge with. The whole record the renderer turns into the
+/// user's output.
+#[derive(Serialize)]
+pub struct AnalyzeAudio {
+  /// The per-architecture audio-library results, in the order the requested
+  /// architectures were given. Empty only when no architecture was asked about,
+  /// which is unusual since asking nothing defaults to every supported
+  /// architecture.
+  pub archs: Vec<EntryAnalyzeAudio>,
+  /// The sound server found running, named the way the rest of the system names
+  /// it. Always set, since detection always settles on one — falling back to bare
+  /// ALSA when no server is reachable.
+  pub audio_server: String,
+}
+
+impl AnalyzeAudio {
+  /// Gathers the host's audio picture into one report: the live sound server plus
+  /// the per-architecture audio-library result. Where `analyze audio` does its
+  /// looking; like the rest of inspection it only reads the host. Every requested
+  /// architecture contributes a row, including one with nothing present, since an
+  /// architecture the host cannot serve at all is exactly the finding a user
+  /// needs to see.
+  pub fn collect(arches: &[&'static Arch], path_dir_host: &Path) -> AnalyzeAudio {
+    let server = AudioServer::detect();
+    let archs: Vec<EntryAnalyzeAudio> = arches
+      .iter()
+      .map(|arch| EntryAnalyzeAudio::from(ArchAvailability::of_audio(&Tree::host(arch, path_dir_host))))
+      .collect();
+    AnalyzeAudio {
+      audio_server: server.label().to_string(),
+      archs,
+    }
+  }
+}
+
+/// One architecture's row in the audio report: which audio client libraries the
+/// host could offer for that architecture and which it couldn't. The
+/// display-ready form of one architecture's audio result.
+#[derive(Serialize)]
+pub struct EntryAnalyzeAudio {
+  /// The audio libraries the host couldn't offer for this architecture, named by
+  /// the stable identity each was sought under.
+  pub sonames_missing: Vec<String>,
+  /// The audio libraries the host carries for this architecture, named by the
+  /// concrete versioned filename found.
+  pub sonames_present: Vec<String>,
+  /// Which architecture this row is about.
+  pub tuple: String,
+}
+
+/// The audio row is a straight projection of the shared availability result — the
+/// same three facts under the report's field names, which spell out that these are
+/// library names sought by their stable identities. Naming the projection once
+/// here keeps the report from restating the result's shape by hand.
+impl From<ArchAvailability> for EntryAnalyzeAudio {
+  fn from(avail: ArchAvailability) -> EntryAnalyzeAudio {
+    EntryAnalyzeAudio {
+      tuple: avail.tuple,
+      sonames_present: avail.present,
+      sonames_missing: avail.missing,
     }
   }
 }
