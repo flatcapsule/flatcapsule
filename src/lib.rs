@@ -13,18 +13,17 @@
 //! reads: it never modifies the host, and never loads the code it inspects.
 //!
 //! The modules below are the public surface the CLI drives: the command-line
-//! grammar and dispatch, the per-architecture facts, the card probe, the sound
-//! server detection, the parts list the audio side is checked against, the
-//! availability check and the records the reports are shaped into, the filesystem
-//! view a library is looked for through, the ELF reader that tells one
-//! architecture's libraries from another's, and the domain-agnostic output
-//! mechanics.
+//! grammar and dispatch, the per-architecture facts, the sound server detection,
+//! the parts list the audio side is checked against, the read-only inspection
+//! itself — card probe, availability check, and the records the reports are shaped
+//! into — the filesystem view a library is looked for through, the ELF reader that
+//! tells one architecture's libraries from another's, and the domain-agnostic
+//! output mechanics.
 
 pub mod arch;
 pub mod audio;
-pub mod avail;
 pub mod cli;
-pub mod dri;
+pub mod inspect;
 pub mod internal;
 pub mod seeds;
 pub mod shared_object;

@@ -10,8 +10,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::arch::Arch;
-use crate::avail::{AnalyzeAudio, AnalyzeCard};
-use crate::dri::DriCard;
+use crate::inspect::{AnalyzeAudio, AnalyzeCard, DriCard};
 use crate::internal::report::{Format, Report};
 
 /// A parsed flatcapsule invocation. The entry point parses this, then runs the
