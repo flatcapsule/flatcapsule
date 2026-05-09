@@ -119,3 +119,58 @@ impl From<ArchAvailability> for EntryAnalyzeCard {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::internal::report::{Format, Report};
+  use std::path::PathBuf;
+
+  /// A hand-made card record — the probe's output, fixed — pushed
+  /// through the report shaping and both render forms, pinning the
+  /// `analyze gpu` output bytes without needing a real device tree.
+  fn card_fixed() -> DriCard {
+    DriCard {
+      path: PathBuf::from("/dev/dri/card0"),
+      kernel_driver: "i915".to_string(),
+      vendor_id: 0x8086,
+      vendor_name: "Intel",
+      device_id: 0x46a6,
+      userspace: UserspaceDriver::for_kernel_driver("i915"),
+    }
+  }
+
+  #[test]
+  fn from_dri_shapes_identity_for_display() {
+    // No fixture host tree carries the Mesa libraries, so the result
+    // rows prune to empty; the identity half of the record is what
+    // this pins.
+    let tmp = tempfile::tempdir().unwrap();
+    let arches = vec![crate::arch::Arch::by_tuple("x86_64-linux-gnu").unwrap()];
+    let analysis = AnalyzeCard::from_dri(&card_fixed(), &arches, tmp.path());
+    assert_eq!(analysis.path, "/dev/dri/card0");
+    assert_eq!(analysis.vendor_id, "0x8086");
+    assert_eq!(analysis.device_id, "0x46a6");
+    assert_eq!(analysis.userspace, "Mesa intel");
+    assert_eq!(analysis.driver_version, None);
+    assert!(analysis.archs.is_empty());
+  }
+
+  #[test]
+  fn rendered_forms_carry_the_shaped_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let arches = vec![crate::arch::Arch::by_tuple("x86_64-linux-gnu").unwrap()];
+    let analysis = vec![AnalyzeCard::from_dri(&card_fixed(), &arches, tmp.path())];
+    let mut plain: Vec<u8> = Vec::new();
+    Report::render_to(&mut plain, "gpu", &analysis, Format::Plain).unwrap();
+    assert_eq!(
+      String::from_utf8(plain).unwrap(),
+      "gpu.0.device_id=0x46a6\ngpu.0.kernel_driver=i915\ngpu.0.path=/dev/dri/card0\ngpu.0.userspace=Mesa intel\ngpu.0.vendor_id=0x8086\ngpu.0.vendor_name=Intel\n"
+    );
+    let mut json: Vec<u8> = Vec::new();
+    Report::render_to(&mut json, "gpu", &analysis, Format::Json).unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(back[0]["userspace"], "Mesa intel");
+    assert!(back[0].get("driver_version").is_none(), "absent release must be omitted, not null");
+  }
+}

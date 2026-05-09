@@ -46,11 +46,78 @@ impl Report {
   pub fn render<T: Serialize>(scope: &str, value: &T, format: Format) -> Result<()> {
     let stdout = io::stdout();
     let mut handle = stdout.lock();
+    Self::render_to(&mut handle, scope, value, format)
+  }
+
+  /// The rendering proper, writing to any sink rather than fixing on stdout — the
+  /// same split the flattener keeps, so a test can render into a buffer it inspects
+  /// while the live path writes to the locked output stream. The form is chosen
+  /// exactly as the public renderer chooses it; only the destination differs.
+  pub fn render_to<W: Write, T: Serialize>(out: &mut W, scope: &str, value: &T, format: Format) -> Result<()> {
     let value = serde_json::to_value(value)?;
     match format {
-      Format::Plain => shout::value_emit(&mut handle, &value, scope)?,
-      Format::Json => writeln!(handle, "{}", serde_json::to_string_pretty(&value)?)?,
+      Format::Plain => shout::value_emit(out, &value, scope)?,
+      Format::Json => writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?,
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde::Serialize;
+
+  #[derive(Serialize)]
+  struct Row {
+    present: Vec<String>,
+    tuple: String,
+  }
+
+  fn render(scope: &str, value: &impl Serialize, format: Format) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    Report::render_to(&mut buf, scope, value, format).unwrap();
+    String::from_utf8(buf).unwrap()
+  }
+
+  #[test]
+  fn plain_folds_a_list_under_indexed_scope() {
+    // A list of report rows renders exactly as the per-element dotted
+    // scoping the inspection used to build by hand: scope.<i>.<field>.
+    let rows = vec![
+      Row {
+        present: vec!["libGL.so.1".into()],
+        tuple: "x86_64-linux-gnu".into(),
+      },
+      Row {
+        present: vec![],
+        tuple: "i686-linux-gnu".into(),
+      },
+    ];
+    let out = render("gpu", &rows, Format::Plain);
+    assert_eq!(out, "gpu.0.present.0=libGL.so.1\ngpu.0.tuple=x86_64-linux-gnu\ngpu.1.tuple=i686-linux-gnu\n");
+  }
+
+  #[test]
+  fn plain_renders_an_object_under_bare_scope() {
+    let row = Row {
+      present: vec!["libasound.so.2".into()],
+      tuple: "x86_64-linux-gnu".into(),
+    };
+    let out = render("audio", &row, Format::Plain);
+    assert_eq!(out, "audio.present.0=libasound.so.2\naudio.tuple=x86_64-linux-gnu\n");
+  }
+
+  #[test]
+  fn json_is_indented_and_round_trips() {
+    let row = Row {
+      present: vec!["libGL.so.1".into()],
+      tuple: "x86_64-linux-gnu".into(),
+    };
+    let out = render("gpu", &row, Format::Json);
+    let back: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(back["tuple"], "x86_64-linux-gnu");
+    assert_eq!(back["present"][0], "libGL.so.1");
+    assert!(out.contains("\n  "), "expected pretty-printed JSON with indentation");
   }
 }
