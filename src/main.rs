@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use flatcapsule::cli::Cli;
+use flatcapsule::cli::parser::Cli;
 
 /// Parses the command line, runs the chosen command, and maps the result to an
 /// exit code: success on `Ok`, or on error print a readable message to stderr

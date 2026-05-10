@@ -1,17 +1,13 @@
-//! Defines the command-line grammar, parses it, and runs the operation it names.
-//! Both operations report on a side of the host — the graphics cards it presents,
-//! or the sound server and audio libraries it carries — so a run only reads. The
-//! reports themselves go out through the shared renderer, so this layer only picks
-//! the operation, supplies its inputs, and names the scope its lines hang under.
+//! Defines the command-line grammar and parses it into validated values for the
+//! rest of the program: the subcommands, their options, and defaults. Does only
+//! the checking that needs nothing but the words — syntax and obvious
+//! contradictions; anything that needs the host is decided downstream.
 
 use std::path::PathBuf;
 
-use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use crate::arch::Arch;
-use crate::inspect::{AnalyzeAudio, AnalyzeCard, DriCard};
-use crate::internal::report::{Format, Report};
+use crate::internal::report::Format;
 
 /// A parsed flatcapsule invocation. The entry point parses this, then runs the
 /// chosen `cmd`.
@@ -84,47 +80,4 @@ pub struct AnalyzeAudioArgs {
   /// Output format: `plain` (default) or `json`.
   #[arg(long, value_enum, default_value = "plain")]
   pub format: Format,
-}
-
-impl Cmd {
-  /// Dispatches the parsed operation to its handler and returns whatever it
-  /// reports, so the entry point can turn it into an exit status.
-  pub fn run(self) -> Result<()> {
-    match self {
-      Cmd::Analyze { action } => match action {
-        AnalyzeAction::Gpu(args) => args.run(),
-        AnalyzeAction::Audio(args) => args.run(),
-      },
-    }
-  }
-}
-
-impl AnalyzeGpuArgs {
-  /// Reports whether this host has a graphics stack worth capturing, and for
-  /// which architectures, without changing anything. Uses the named
-  /// architectures or the whole supported set (an unknown name is refused); per
-  /// device, reports whether the matching userspace driver is present. Writes to
-  /// stdout in the requested format.
-  pub fn run(self) -> Result<()> {
-    let arches = Arch::by_tuples(&self.arches)?;
-    let cards = DriCard::enumerate()?;
-    let analysis: Vec<AnalyzeCard> = cards
-      .iter()
-      .map(|card| AnalyzeCard::from_dri(card, &arches, &self.host))
-      .collect();
-    Report::render("analyze.gpu", &analysis, self.format)
-  }
-}
-
-impl AnalyzeAudioArgs {
-  /// Reports what an audio capture would find on this host, without changing
-  /// anything: the running sound server, and per architecture whether the audio
-  /// client libraries are present. Uses the named architectures or the whole
-  /// supported set (an unknown name is refused). Writes to stdout in the
-  /// requested format.
-  pub fn run(self) -> Result<()> {
-    let arches = Arch::by_tuples(&self.arches)?;
-    let analysis = AnalyzeAudio::collect(&arches, &self.host);
-    Report::render("analyze.audio", &analysis, self.format)
-  }
 }
