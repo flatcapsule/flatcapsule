@@ -19,12 +19,16 @@ pub struct Cli {
   pub cmd: Cmd,
 }
 
-/// What flatcapsule can be asked to do. Only inspection exists so far, so every
-/// invocation is read-only.
+/// What flatcapsule can be asked to do. The arms differ in kind: `Generate`
+/// writes output, `Analyze` only reads — so whether a run may write is decided
+/// the moment the command line is parsed.
 #[derive(Subcommand)]
 pub enum Cmd {
-  /// Inspect the host read-only — what a capture would find — without writing
-  /// anything. Pick the GPU or audio side.
+  /// Capture the host's GPU userspace into per-arch symlink trees. The only
+  /// operation that writes output.
+  Generate(GenerateArgs),
+  /// Inspect the host read-only — what a capture would find — without a rootfs
+  /// or writing anything. Pick the GPU or audio side.
   Analyze {
     #[command(subcommand)]
     action: AnalyzeAction,
@@ -80,4 +84,36 @@ pub struct AnalyzeAudioArgs {
   /// Output format: `plain` (default) or `json`.
   #[arg(long, value_enum, default_value = "plain")]
   pub format: Format,
+}
+
+/// Arguments for a capture. From these the run context is built and the one
+/// capture choice is set: which architectures. States which rootfs those are read
+/// off (`rootfs`), where to write (`out`), and where the captured libraries will
+/// be found inside the sandbox (`host_prefix`).
+#[derive(clap::Args)]
+pub struct GenerateArgs {
+  /// The application's bundled rootfs (read-only). The architectures to capture
+  /// for are read off the program loaders this tree carries.
+  #[arg(value_name = "ROOTFS")]
+  pub rootfs: PathBuf,
+
+  /// Output directory for the per-arch symlink trees.
+  #[arg(value_name = "OUT")]
+  pub out: PathBuf,
+
+  /// Filesystem to treat as the host, the source of the real driver and
+  /// sound-stack libraries (default `/`).
+  #[arg(long, default_value = "/")]
+  pub host: PathBuf,
+
+  /// Sandbox-side path where the host filesystem is mounted at runtime (default
+  /// `/run/host`). Captured libraries are symlinks under this prefix; must be
+  /// absolute.
+  #[arg(long, default_value = "/run/host")]
+  pub host_prefix: PathBuf,
+
+  /// Architectures to capture for (default those the rootfs's loaders show it
+  /// can run).
+  #[arg(long = "arch")]
+  pub arches: Vec<String>,
 }

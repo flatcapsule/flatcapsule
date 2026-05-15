@@ -3,12 +3,15 @@
 //! Resolution is not a question about an architecture on its own: the same
 //! architecture answers one name with a different file beneath the running system
 //! than beneath a tree named on the command line. So an architecture is paired
-//! with the root it is looked up under, and callers resolve through that pairing
-//! instead of carrying a root and an architecture side by side. The static facts
-//! stay with the architecture; touching a real directory with them happens here.
+//! with the root it is looked up under: the dependency walk, the capture, and the
+//! inspection probe all resolve through a `Tree` rather than threading a root
+//! path and an architecture around. The static facts stay with the architecture;
+//! touching a real directory with them happens here.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
 
 use crate::arch::Arch;
 
@@ -22,7 +25,8 @@ pub struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
-  /// A view of the host filesystem for one architecture. The tree the graphics
+  /// A view of the host filesystem for one architecture. The tree the dependency
+  /// walk searches to follow one library to the next, and the one the graphics
   /// inspection searches when it asks whether this machine carries a card's
   /// libraries.
   pub fn host(arch: &'static Arch, root: &'a Path) -> Self {
@@ -30,25 +34,30 @@ impl<'a> Tree<'a> {
   }
 
   /// The architecture this tree resolves for — exposed so a result built over the
-  /// tree can name its architecture without being handed it a second time.
+  /// tree can name its architecture without carrying it separately.
   pub fn arch(&self) -> &'static Arch {
     self.arch
   }
 
-  /// Resolves a bare library name to the file it stands for beneath this tree's
-  /// root. The architecture's search locations are tried in their own order, most
-  /// specific first, and a candidate carrying another architecture's marking is
-  /// passed over even when the name fits, so what comes back genuinely belongs to
-  /// this architecture. A name matching nothing is None rather than an error,
-  /// since a library the host simply lacks is the ordinary case.
-  pub fn lib(&self, soname: &str) -> Option<PathBuf> {
+  /// Resolves a bare library name to the real file it stands for beneath this
+  /// tree's root. Used by the dependency walk to follow one library to the next,
+  /// and by the diagnostics to report what a host offers. The architecture's
+  /// search locations are tried in priority order, and a candidate with the wrong
+  /// architecture's marking is passed over even when its name fits, so the file
+  /// returned is genuinely this architecture's. Returns the file's canonical,
+  /// link-free path. A name that matches nothing returns None rather than an
+  /// error, since a missing optional dependency is normal.
+  pub fn lib(&self, soname: &str) -> Result<Option<PathBuf>> {
     for dir_search in self.arch.search_dirs {
       let path_candidate = self.root.join(dir_search).join(soname);
       if path_candidate.is_file() && self.arch.matches_elf(&path_candidate) {
-        return Some(path_candidate);
+        let canonical = path_candidate
+          .canonicalize()
+          .with_context(|| format!("canonicalize {}", path_candidate.display()))?;
+        return Ok(Some(canonical));
       }
     }
-    None
+    Ok(None)
   }
 
   /// Finds the concrete file behind a release-shifting name: the first file in
@@ -101,7 +110,7 @@ mod tests {
     if !Path::new("/usr/lib/x86_64-linux-gnu/libz.so.1").exists() {
       return;
     }
-    let found = Tree::host(arch, Path::new("/")).lib("libz.so.1");
+    let found = Tree::host(arch, Path::new("/")).lib("libz.so.1").unwrap();
     assert!(found.is_some(), "expected to resolve libz.so.1 beneath /");
     assert!(found.unwrap().to_string_lossy().contains("libz.so.1"));
   }
@@ -109,7 +118,9 @@ mod tests {
   #[test]
   fn lib_absent_name_is_none_not_error() {
     let Some(arch) = amd64() else { return };
-    let found = Tree::host(arch, Path::new("/")).lib("libdefinitely_not_a_real_soname.so.999");
+    let found = Tree::host(arch, Path::new("/"))
+      .lib("libdefinitely_not_a_real_soname.so.999")
+      .unwrap();
     assert!(found.is_none());
   }
 }

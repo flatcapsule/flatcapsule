@@ -1,28 +1,61 @@
-//! Runs the operation the parsed command line chose. Every operation is a
-//! read-only inspection of a side of the host — the graphics cards it presents,
-//! or the sound server and audio libraries it carries. The probing and the
-//! rendering live elsewhere; this layer only picks among them, supplies their
-//! inputs, and names the scope the reported lines hang under.
+//! Runs the operation the parsed command line chose. Builds the read-only run
+//! context from a few validated values and drives one capture per architecture,
+//! or sends a read-only inspection to the diagnostics. The discovering, linking,
+//! probing, and rendering live elsewhere; this layer only picks among them,
+//! supplies their inputs, names the scope the reported lines hang under, and
+//! prints to stderr what the run is doing.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::arch::Arch;
-use crate::inspect;
+use crate::capture::Capture;
+use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
+use crate::{env, inspect};
 
 use crate::internal::report::Report;
 
-use super::parser::{AnalyzeAction, AnalyzeAudioArgs, AnalyzeGpuArgs, Cmd};
+use super::parser::{AnalyzeAction, AnalyzeAudioArgs, AnalyzeGpuArgs, Cmd, GenerateArgs};
 
 impl Cmd {
-  /// Dispatches the parsed operation to its handler and returns whatever it
-  /// reports, so the entry point can turn it into an exit status.
+  /// Dispatches the parsed operation to its handler — the real capture, or the
+  /// graphics or audio inspection — and returns whatever it reports so the entry
+  /// point can turn it into an exit status.
   pub fn run(self) -> Result<()> {
     match self {
+      Cmd::Generate(args) => args.run(),
       Cmd::Analyze { action } => match action {
         AnalyzeAction::Gpu(args) => args.run(),
         AnalyzeAction::Audio(args) => args.run(),
       },
     }
+  }
+}
+
+impl GenerateArgs {
+  /// Runs a capture: validates the paths into the run context (a bad rootfs,
+  /// host, or prefix is refused here, not midway through a walk), settles which
+  /// architectures are in scope — those named on the command line, else those the
+  /// rootfs's loaders show it can run — and captures each in turn from the GPU
+  /// seed libraries, printing the architectures and each one's tally to stderr.
+  /// Standard output stays empty: a capture leaves a tree, not a report.
+  pub fn run(self) -> Result<()> {
+    let env = env::Env::from_paths(&self.rootfs, &self.host, &self.host_prefix.to_string_lossy(), &self.out)?;
+
+    let arches = if self.arches.is_empty() {
+      Arch::detect_in(&env.path_dir_rootfs)?
+    } else {
+      Arch::by_tuples(&self.arches)?
+    };
+    eprintln!("flatcapsule: arches: {}", arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
+
+    let seeds: Vec<&str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
+    for arch in arches {
+      let count_captured = Capture::new(env.narrow(arch), &seeds)
+        .and_then(Capture::run)
+        .with_context(|| format!("capture for {}", arch.tuple))?;
+      eprintln!("flatcapsule: {}: {} captured", arch.tuple, count_captured);
+    }
+    Ok(())
   }
 }
 

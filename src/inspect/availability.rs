@@ -4,12 +4,11 @@
 //!
 //! The same libraries can be present for one architecture and missing for another
 //! on one host — a machine may have the 64-bit stack but not its 32-bit twin — so
-//! whether the host can satisfy a card or a sound stack is never a single yes or
-//! no. Both the graphics and audio inspections produce this before reshaping it
-//! into what a user sees, so it lives apart from either. The looking is a `Tree`'s
-//! job — an architecture viewed through the host filesystem — so the result is
-//! built over that view rather than re-pairing an architecture with a root by
-//! hand.
+//! whether the host can satisfy a capture is never a single yes or no. Both the
+//! graphics and audio inspections produce this before reshaping it into what a
+//! user sees, so it lives apart from either. The looking is a `Tree`'s job — an
+//! architecture viewed through the host filesystem — so the result is built over
+//! that view rather than re-pairing an architecture with a root by hand.
 
 use crate::seeds;
 use crate::tree::Tree;
@@ -45,8 +44,8 @@ impl ArchAvailability {
     let mut missing: Vec<String> = Vec::new();
     for soname in card.userspace.sonames() {
       match tree.lib(soname) {
-        Some(_) => present.push((*soname).to_string()),
-        None => missing.push((*soname).to_string()),
+        Ok(Some(_)) => present.push((*soname).to_string()),
+        _ => missing.push((*soname).to_string()),
       }
     }
     ArchAvailability {
