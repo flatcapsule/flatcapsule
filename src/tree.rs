@@ -1,12 +1,13 @@
 //! Resolves a library name to the file it stands for within one filesystem tree.
 //!
-//! Resolution is not a question about an architecture on its own: the same
-//! architecture answers one name with a different file beneath the running system
-//! than beneath a tree named on the command line. So an architecture is paired
-//! with the root it is looked up under: the dependency walk, the capture, and the
-//! inspection probe all resolve through a `Tree` rather than threading a root
-//! path and an architecture around. The static facts stay with the architecture;
-//! touching a real directory with them happens here.
+//! Resolution isn't a property of an architecture alone — it's a question about
+//! one architecture within one tree. The same architecture resolves a soname to
+//! a different file in the host tree than in the bundled rootfs.
+//!
+//! This pairs an architecture with a root. The static architecture facts stay on
+//! `Arch`; walking a real directory with them lives here. The dependency walk,
+//! the capture, and the inspection probe all resolve through a `Tree` rather than
+//! threading a root path and an architecture around.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,9 +17,9 @@ use anyhow::{Context, Result};
 use crate::arch::Arch;
 
 /// One architecture viewed through one filesystem tree — the pairing every
-/// name-to-file lookup is really about. Borrows the architecture's static facts
-/// and the root to look under, holds nothing else, and lives only as long as the
-/// lookup it was built for.
+/// soname-to-file lookup is really about. Borrows the architecture's static facts
+/// and the root it resolves within, holds no other state, and lives only for one
+/// resolution; callers build one where they need it and discard it.
 pub struct Tree<'a> {
   arch: &'static Arch,
   root: &'a Path,
@@ -33,6 +34,14 @@ impl<'a> Tree<'a> {
     Tree { arch, root }
   }
 
+  /// A view of the bundled rootfs for one architecture. The tree the capture
+  /// searches for a library's bundled counterpart, so the counterpart is found
+  /// under the same search order and the same wrong-architecture rejection the
+  /// host walk uses.
+  pub fn rootfs(arch: &'static Arch, root: &'a Path) -> Self {
+    Tree { arch, root }
+  }
+
   /// The architecture this tree resolves for — exposed so a result built over the
   /// tree can name its architecture without carrying it separately.
   pub fn arch(&self) -> &'static Arch {
@@ -41,8 +50,9 @@ impl<'a> Tree<'a> {
 
   /// Resolves a bare library name to the real file it stands for beneath this
   /// tree's root. Used by the dependency walk to follow one library to the next,
-  /// and by the diagnostics to report what a host offers. The architecture's
-  /// search locations are tried in priority order, and a candidate with the wrong
+  /// by the capture to find a library's rootfs counterpart, and by the
+  /// diagnostics to report what a host offers. The architecture's search
+  /// locations are tried in priority order, and a candidate with the wrong
   /// architecture's marking is passed over even when its name fits, so the file
   /// returned is genuinely this architecture's. Returns the file's canonical,
   /// link-free path. A name that matches nothing returns None rather than an
@@ -105,8 +115,7 @@ mod tests {
   #[test]
   fn lib_resolves_a_real_host_library() {
     let Some(arch) = amd64() else { return };
-    // libz sits in a standard amd64 search dir on the test host; a host that
-    // cannot supply one has nothing to prove here.
+    // libz is present in a standard amd64 search dir on the test host.
     if !Path::new("/usr/lib/x86_64-linux-gnu/libz.so.1").exists() {
       return;
     }

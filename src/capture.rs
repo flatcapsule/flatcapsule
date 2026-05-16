@@ -1,14 +1,20 @@
 //! Discovers the host libraries one architecture's graphics stack reaches, and
-//! links each of them into that architecture's output directory.
+//! links in the ones the host is the better source of.
 //!
 //! A library names only its direct dependencies, and each of those names more, so
 //! what a stack really reaches is a closure to discover rather than a list to
 //! read. Starting from the seed libraries — the entry points nothing in the
 //! closure formally depends on — the walk expands across the host's dependency
-//! graph until every reachable library is found, and takes each one as it is
-//! reached: a symlink under the library's own name, pointing at where the host's
-//! real file will appear from inside the sandbox. Nothing is copied, and nothing
-//! outside the output directory is written.
+//! graph until every reachable library is found.
+//!
+//! The host copy is wanted only where it's genuinely newer or more compatible,
+//! and never where taking it would leave the program's other libraries unable to
+//! resolve the symbols they were linked against — so each library reached is
+//! weighed against the rootfs's bundled copy. Where the host wins, a symlink is
+//! left under the library's own name, pointing at where the host's real file will
+//! appear from inside the sandbox. Where the bundled copy wins, nothing is
+//! written at all: the sandbox loader finds it on the rootfs's own search path.
+//! Nothing is copied, and nothing outside the output directory is written.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -17,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::decide::Verdict;
 use crate::env::ArchEnv;
 use crate::shared_object::SharedObject;
 
@@ -28,8 +35,8 @@ use crate::shared_object::SharedObject;
 /// and a name resolves to a different file per architecture, so mixing them would
 /// corrupt the result.
 pub(crate) struct Capture<'e> {
-  /// The read-only context for this architecture: the host tree names are
-  /// resolved through, the sandbox-side prefix link targets are built on, and
+  /// The read-only context for this architecture: the host and rootfs trees names
+  /// are resolved through, the sandbox-side prefix link targets are built on, and
   /// where the emitted links go. Everything this step looks up or writes goes
   /// through it.
   env: ArchEnv<'e>,
@@ -71,14 +78,16 @@ impl<'e> Capture<'e> {
     })
   }
 
-  /// Runs the pass to completion and returns how many libraries were taken. Every
-  /// library the walk reaches is taken, since a host graphics stack is captured
-  /// whole or not at all. A name that resolves to no file — an optional
-  /// dependency the host lacks — is skipped silently, as a missing optional
-  /// library is normal. Two kinds of name are dropped before any disk lookup: the
-  /// kernel-supplied pseudo-libraries that back no file, and the program loader,
-  /// which is not a library the sandbox loader resolves by name. Consumes the
-  /// pass, since a pass runs once.
+  /// Runs the pass to completion and returns how many libraries were taken from
+  /// the host. Every library the walk reaches is examined and weighed against its
+  /// bundled counterpart, and the walk follows the host's dependency list either
+  /// way, since what the host stack reaches is the same question whichever copy
+  /// wins. A name that resolves to no file — an optional dependency the host
+  /// lacks — is skipped silently, as a missing optional library is normal. Two
+  /// kinds of name are dropped before any disk lookup: the kernel-supplied
+  /// pseudo-libraries that back no file, and the program loader, which is not a
+  /// library the sandbox loader resolves by name. Consumes the pass, since a pass
+  /// runs once.
   pub(crate) fn run(mut self) -> Result<usize> {
     while let Some(soname) = self.queue.pop_front() {
       if Self::is_vdso(&soname) || self.env.arch.is_runtime_linker(&soname) {
@@ -96,9 +105,25 @@ impl<'e> Capture<'e> {
           self.queue.push_back(needed.clone());
         }
       }
-      self.emit_symlink(&soname, &path)?;
+      if self.decide_for(&soname, &path)? == Verdict::UseHost {
+        self.emit_symlink(&soname, &path)?;
+      }
     }
     Ok(self.count_captured)
+  }
+
+  /// Decides one host library against the rootfs's bundled copy. The bundled copy
+  /// is the yardstick: a host library compatible enough to stand in for it is
+  /// taken, one that isn't is left alone. When the rootfs has no counterpart
+  /// there's nothing to preserve, so the host copy is taken. The comparison
+  /// itself sets aside the private version namespaces that churn between releases
+  /// without a real interface change, so that churn can't make a host copy look
+  /// spuriously newer.
+  fn decide_for(&self, soname: &str, path_host: &Path) -> Result<Verdict> {
+    let Some(path_in_rootfs) = self.env.rootfs_tree().lib(soname)? else {
+      return Ok(Verdict::UseHost);
+    };
+    Verdict::decide(&path_in_rootfs, path_host)
   }
 
   /// Links one host library into the architecture's captured-library directory.

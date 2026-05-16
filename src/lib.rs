@@ -10,25 +10,28 @@
 //! world each one belongs to, detects which sound server the session runs, and
 //! checks per architecture which of those libraries the host carries. It also
 //! captures: from a set of entry-point libraries it discovers everything the
-//! host's graphics stack reaches, and writes a per-architecture tree of symlinks
-//! pointing back at the host's real files. It never modifies the host or the
-//! bundled rootfs, never loads the code it reads, and writes nowhere but the
-//! output directory it was given.
+//! host's graphics stack reaches, compares each library on both sides for
+//! compatibility, and writes a per-architecture tree of symlinks pointing back
+//! at the host's real files wherever the host's copy is the one to use. It never
+//! modifies the host or the bundled rootfs, never loads the code it reads, and
+//! writes nowhere but the output directory it was given.
 //!
 //! The modules below are the public surface the CLI drives: the per-architecture
 //! facts, the sound server detection, the discovery walk and the links it emits,
-//! the command-line grammar and dispatch, the validated run context, the
-//! read-only inspection itself — card probe, availability check, and the records
-//! the reports are shaped into — the seed libraries a walk starts from and the
-//! parts list the audio side is checked against, the ELF reader that tells one
-//! architecture's libraries from another's and lists what each needs, the
-//! filesystem view a library is looked for through, and the domain-agnostic
-//! output mechanics.
+//! the command-line grammar and dispatch, the host-vs-rootfs comparison and the
+//! decision it feeds, the validated run context, the read-only inspection itself
+//! — card probe, availability check, and the records the reports are shaped into
+//! — the seed libraries a walk starts from and the parts list the audio side is
+//! checked against, the ELF reader that tells one architecture's libraries from
+//! another's and lists what each needs and exports, the filesystem view a library
+//! is looked for through, and the domain-agnostic output mechanics.
 
 pub mod arch;
 pub mod audio;
 pub mod capture;
 pub mod cli;
+pub mod compare;
+pub mod decide;
 pub mod env;
 pub mod inspect;
 pub mod internal;

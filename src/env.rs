@@ -1,8 +1,8 @@
 //! Shared, read-only context for one capture run: the host root being captured
-//! from, the bundled rootfs the architectures are read off, the sandbox-side
-//! prefix the host will be mounted at, and the output directory. These four are
-//! validated once at the start and never change, so every step reads them from
-//! here instead of passing the same paths around.
+//! from, the bundled rootfs being compared against, the sandbox-side prefix the
+//! host will be mounted at, and the output directory. These four are validated
+//! once at the start and never change, so every step reads them from here
+//! instead of passing the same paths around.
 //!
 //! Two forms live here. The run as a whole uses the context as-is.
 //! Per-architecture steps (discovery, capture) use `ArchEnv`, the same context
@@ -23,13 +23,15 @@ use crate::tree::Tree;
 /// every step can share it. It names no architecture; per-architecture steps
 /// reach it through `ArchEnv`.
 pub struct Env {
-  /// The bundled rootfs — the application's own root filesystem, read only. What
-  /// the architectures to capture for are read off: a root carries the program
-  /// loader of every architecture it can run.
+  /// The bundled rootfs. Each host library is compared against its counterpart
+  /// here — the version namespace and symbols the sandboxed program was linked
+  /// for. Read only: to find which architectures the rootfs runs, and to compare
+  /// libraries.
   pub path_dir_rootfs: PathBuf,
   /// The host root: the source of the captured driver userspace. Read to resolve
-  /// each soname to a file. Usually the real system root, but can point elsewhere
-  /// to capture from a stand-in tree. Read only.
+  /// each soname to a file and to compare against the bundled libraries. Usually
+  /// the real system root, but can point elsewhere to capture from a stand-in
+  /// tree. Read only.
   pub path_dir_host: PathBuf,
   /// The path inside the sandbox where the host filesystem will be mounted.
   /// flatcapsule writes the symlinks now, but they are followed later inside the
@@ -109,7 +111,8 @@ pub struct ArchEnv<'e> {
   /// The shared run context this view narrows; every coordinate a
   /// per-architecture step needs is reached through it.
   pub env: &'e Env,
-  /// The architecture in scope: whose libraries are discovered and captured.
+  /// The architecture in scope: whose libraries are discovered, compared, and
+  /// captured.
   pub arch: &'static Arch,
 }
 
@@ -127,6 +130,14 @@ impl<'e> ArchEnv<'e> {
   /// lives or which architecture is in scope.
   pub fn host_tree(&self) -> Tree<'e> {
     Tree::host(self.arch, &self.env.path_dir_host)
+  }
+
+  /// A view of the bundled rootfs scoped to this architecture, for finding a
+  /// library's bundled counterpart. The rootfs counterpart to
+  /// [`host_tree`](Self::host_tree), so the comparison locates that copy under
+  /// the same search order and wrong-architecture rejection the host walk uses.
+  pub fn rootfs_tree(&self) -> Tree<'e> {
+    Tree::rootfs(self.arch, &self.env.path_dir_rootfs)
   }
 }
 
