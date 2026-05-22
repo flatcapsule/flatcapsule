@@ -76,8 +76,11 @@ pub const ALL: &[Arch] = &[
     ],
     search_dirs: &[
       "usr/lib/x86_64-linux-gnu",
+      "lib/x86_64-linux-gnu",
       "usr/lib64",
+      "lib64",
       "usr/lib",
+      "lib",
       "usr/lib/x86_64-linux-gnu/alsa-lib",
       "usr/lib/x86_64-linux-gnu/pipewire-0.3/jack",
       "usr/lib/x86_64-linux-gnu/spa-0.2/support",
@@ -102,8 +105,11 @@ pub const ALL: &[Arch] = &[
     ],
     search_dirs: &[
       "usr/lib/i386-linux-gnu",
+      "lib/i386-linux-gnu",
       "usr/lib32",
+      "lib32",
       "usr/lib",
+      "lib",
       "usr/lib/i386-linux-gnu/alsa-lib",
       "usr/lib/i386-linux-gnu/pipewire-0.3/jack",
       "usr/lib/i386-linux-gnu/spa-0.2/support",
@@ -128,7 +134,9 @@ pub const ALL: &[Arch] = &[
     ],
     search_dirs: &[
       "usr/lib/aarch64-linux-gnu",
+      "lib/aarch64-linux-gnu",
       "usr/lib",
+      "lib",
       "usr/lib/aarch64-linux-gnu/alsa-lib",
       "usr/lib/aarch64-linux-gnu/pipewire-0.3/jack",
       "usr/lib/aarch64-linux-gnu/spa-0.2/support",
@@ -149,7 +157,9 @@ pub const ALL: &[Arch] = &[
     ],
     search_dirs: &[
       "usr/lib/arm-linux-gnueabihf",
+      "lib/arm-linux-gnueabihf",
       "usr/lib",
+      "lib",
       "usr/lib/arm-linux-gnueabihf/alsa-lib",
       "usr/lib/arm-linux-gnueabihf/pipewire-0.3/jack",
       "usr/lib/arm-linux-gnueabihf/spa-0.2/support",
