@@ -12,19 +12,22 @@
 //! captures: from a set of entry-point libraries it discovers everything the
 //! host's graphics stack reaches, compares each library on both sides for
 //! compatibility, and writes a per-architecture tree of symlinks pointing back
-//! at the host's real files wherever the host's copy is the one to use. It never
-//! modifies the host or the bundled rootfs, never loads the code it reads, and
-//! writes nowhere but the output directory it was given.
+//! at the host's real files wherever the host's copy is the one to use, plus a
+//! manifest describing what to bind and where. It never modifies the host or the
+//! bundled rootfs, never loads the code it reads, writes nowhere but the output
+//! directory it was given, and never performs the binds — that last step is a
+//! separate consumer that reads the manifest.
 //!
 //! The modules below are the public surface the CLI drives: the per-architecture
 //! facts, the sound server detection, the discovery walk and the links it emits,
 //! the command-line grammar and dispatch, the host-vs-rootfs comparison and the
 //! decision it feeds, the validated run context, the read-only inspection itself
 //! — card probe, availability check, and the records the reports are shaped into
-//! — the seed libraries a walk starts from and the parts list the audio side is
-//! checked against, the ELF reader that tells one architecture's libraries from
-//! another's and lists what each needs and exports, the filesystem view a library
-//! is looked for through, and the domain-agnostic output mechanics.
+//! — the manifest schema, the seed libraries a walk starts from and the parts
+//! list the audio side is checked against, the ELF reader that tells one
+//! architecture's libraries from another's and lists what each needs and
+//! exports, the filesystem view a library is looked for through, and the
+//! domain-agnostic output mechanics.
 
 pub mod arch;
 pub mod audio;
@@ -35,6 +38,7 @@ pub mod decide;
 pub mod env;
 pub mod inspect;
 pub mod internal;
+pub mod manifest;
 pub mod seeds;
 pub mod shared_object;
 pub mod tree;

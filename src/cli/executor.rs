@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 use crate::arch::Arch;
 use crate::capture::Capture;
+use crate::manifest::{EntryManifest, Manifest};
 use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
 use crate::{env, inspect};
 
@@ -37,7 +38,9 @@ impl GenerateArgs {
   /// architectures are in scope — those named on the command line, else those the
   /// rootfs's loaders show it can run — and captures each in turn from the GPU
   /// seed libraries, printing the architectures and each one's tally to stderr.
-  /// Standard output stays empty: a capture leaves a tree, not a report.
+  /// Once every architecture is through, the manifest recording them is written
+  /// under the output root, so a run that fails partway leaves none. Standard
+  /// output stays empty: a capture leaves a tree and a record, not a report.
   pub fn run(self) -> Result<()> {
     let env = env::Env::from_paths(&self.rootfs, &self.host, &self.host_prefix.to_string_lossy(), &self.out)?;
 
@@ -49,13 +52,18 @@ impl GenerateArgs {
     eprintln!("flatcapsule: arches: {}", arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
 
     let seeds: Vec<&str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
+    let mut entries = Vec::new();
     for arch in arches {
       let count_captured = Capture::new(env.narrow(arch), &seeds)
         .and_then(Capture::run)
         .with_context(|| format!("capture for {}", arch.tuple))?;
       eprintln!("flatcapsule: {}: {} captured", arch.tuple, count_captured);
+      entries.push(EntryManifest {
+        tuple: arch.tuple.to_string(),
+        path_dir_lib: format!("lib/{}", arch.tuple),
+      });
     }
-    Ok(())
+    Manifest { archs: entries }.write(&env.path_dir_out)
   }
 }
 
