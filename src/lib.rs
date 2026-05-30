@@ -11,8 +11,9 @@
 //! checks per architecture which of those libraries the host carries. It also
 //! captures: from a set of entry-point libraries it discovers everything the
 //! host's graphics stack reaches, compares each library on both sides for
-//! compatibility, and writes a per-architecture tree of symlinks pointing back
-//! at the host's real files wherever the host's copy is the one to use, plus a
+//! compatibility — except the C library and its kin, which are taken or kept as
+//! one unit — and writes a per-architecture tree of symlinks pointing back at
+//! the host's real files wherever the host's copy is the one to use, plus a
 //! manifest describing what to bind and where. It never modifies the host or the
 //! bundled rootfs, never loads the code it reads, writes nowhere but the output
 //! directory it was given, and never performs the binds — that last step is a
@@ -23,7 +24,8 @@
 //! the command-line grammar and dispatch, the host-vs-rootfs comparison and the
 //! decision it feeds, the validated run context, the read-only inspection itself
 //! — card probe, availability check, and the records the reports are shaped into
-//! — the manifest schema, the seed libraries a walk starts from and the parts
+//! — the manifest schema, the governing policy the comparison and the capture
+//! both consult, the seed libraries a walk starts from and the parts
 //! list the audio side is checked against, the ELF reader that tells one
 //! architecture's libraries from another's and lists what each needs and
 //! exports, the filesystem view a library is looked for through, and the
@@ -39,6 +41,7 @@ pub mod env;
 pub mod inspect;
 pub mod internal;
 pub mod manifest;
+pub mod policy;
 pub mod seeds;
 pub mod shared_object;
 pub mod tree;

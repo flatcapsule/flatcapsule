@@ -13,16 +13,16 @@
 //!
 //! It measures divergence and nothing more: it doesn't know which architecture
 //! is in scope, why the capture was requested, or what the consumer does with
-//! the result. The one piece of governing knowledge it carries is which
-//! published version names count: a namespace a library marks private is
-//! internal bookkeeping rather than a promise to callers, and is left out of
-//! both readings.
+//! the result. The knowledge that governs the measurement — which libraries form
+//! one family, which version names count — is policy and lives in its own
+//! module.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::policy::VersionFilter;
 use crate::shared_object::SharedObject;
 
 /// The two angles a pair of library copies is compared from, strongest first.
@@ -55,15 +55,17 @@ impl Comparator {
 
   /// Compares the rootfs copy against the host copy from this angle, as a signed
   /// signal: positive favours the rootfs copy, negative the host's, zero is
-  /// indifference (defer to the next angle). A read failure is surfaced rather
+  /// indifference (defer to the next angle). The per-library version policy is
+  /// passed because only Versions needs it — it governs which published version
+  /// names count — and the other ignores it. A read failure is surfaced rather
   /// than guessed past, since guessing past a missing or malformed object could
   /// send the wrong copy in.
-  pub fn compare(&self, path_file_rootfs: &Path, path_file_host: &Path) -> Result<i32> {
+  pub fn compare(&self, path_file_rootfs: &Path, path_file_host: &Path, filter: &VersionFilter) -> Result<i32> {
     match self {
       Comparator::Versions => {
-        let names_rootfs = Self::version_set(path_file_rootfs)
+        let names_rootfs = Self::version_set(path_file_rootfs, filter)
           .with_context(|| format!("reading version defs from {}", path_file_rootfs.display()))?;
-        let names_host = Self::version_set(path_file_host)
+        let names_host = Self::version_set(path_file_host, filter)
           .with_context(|| format!("reading version defs from {}", path_file_host.display()))?;
         Ok(Self::signed_difference(&names_rootfs, &names_host))
       }
@@ -91,43 +93,33 @@ impl Comparator {
     }
   }
 
-  /// Whether a published version name is a library's private internal namespace
-  /// rather than a promise to callers. Such a namespace — `GLIBC_PRIVATE` is the
-  /// one every C library carries — grows between releases with no change to the
-  /// public interface, so counting it would make almost any host copy look
-  /// spuriously newer. The name's `_PRIVATE` ending is the whole test, applied
-  /// the same way for every library.
-  fn is_private_version(name: &str) -> bool {
-    name.ends_with("_PRIVATE")
-  }
-
-  /// The version namespace a library publishes, less the private one. The names
-  /// come from the ELF reader, which lifts the version-definition table once;
-  /// dropping the internal churn leaves host and rootfs namespaces compared on
-  /// equal terms.
-  fn version_set(path_file: &Path) -> Result<BTreeSet<String>> {
+  /// The version namespace a library publishes, keeping only the names the policy
+  /// admits. The names come from the ELF reader, which lifts the
+  /// version-definition table once; this strips the internal churn the policy
+  /// excludes, so host and rootfs namespaces are compared on equal terms.
+  fn version_set(path_file: &Path, filter: &VersionFilter) -> Result<BTreeSet<String>> {
     let parsed = SharedObject::parse(path_file)?;
     Ok(
       parsed
         .version_defs
         .into_iter()
-        .filter(|name| !Self::is_private_version(name))
+        .filter(|name| filter.accepts(name))
         .collect(),
     )
   }
 
   /// The exported entry points of a library, each keyed by name plus its bound
-  /// version so two versions of the same symbol aren't conflated. Symbols bound
-  /// to a private version namespace are suppressed for the same reason those
-  /// names are excluded from the version comparison: they're private bookkeeping,
-  /// not a promise to callers. This is what the Symbols angle compares against
-  /// the other copy.
+  /// version so two versions of the same symbol aren't conflated. The C library's
+  /// private internal namespace (GLIBC_PRIVATE) is suppressed for the same reason
+  /// it's excluded from the version comparison: it's private bookkeeping, not a
+  /// promise to callers. This is what the Symbols angle compares against the other
+  /// copy.
   fn symbol_set(path_file: &Path) -> Result<BTreeSet<String>> {
     let parsed = SharedObject::parse(path_file)?;
     let mut out: BTreeSet<String> = BTreeSet::new();
     for sym in &parsed.symbols {
       if let Some(v) = &sym.version {
-        if Self::is_private_version(v) {
+        if v == "GLIBC_PRIVATE" {
           continue;
         }
       }

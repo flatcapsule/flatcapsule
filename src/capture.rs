@@ -14,7 +14,9 @@
 //! left under the library's own name, pointing at where the host's real file will
 //! appear from inside the sandbox. Where the bundled copy wins, nothing is
 //! written at all: the sandbox loader finds it on the rootfs's own search path.
-//! Nothing is copied, and nothing outside the output directory is written.
+//! The C library and its kin are the exception to per-library judgment: built and
+//! released as one unit, they're held aside and decided together. Nothing is
+//! copied, and nothing outside the output directory is written.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -25,15 +27,18 @@ use anyhow::{Context, Result};
 
 use crate::decide::Verdict;
 use crate::env::ArchEnv;
+use crate::policy::{GlibcFamily, VersionFilter};
 use crate::shared_object::SharedObject;
 
 /// One architecture's capture: the queue of library names still to examine, the
 /// record of what has already been seen, and how many links have been written.
 /// The host graph has cycles — two libraries can depend on each other — so
 /// tracking both seen names and seen files keeps the walk from looping or linking
-/// one library twice. The architecture is fixed for the pass: each gets its own,
-/// and a name resolves to a different file per architecture, so mixing them would
-/// corrupt the result.
+/// one library twice. Most libraries are acted on the moment they're reached, but
+/// the C-library family can't be settled until the C library's own decision is
+/// known, so the members met along the way and that decision are held here too.
+/// The architecture is fixed for the pass: each gets its own, and a name resolves
+/// to a different file per architecture, so mixing them would corrupt the result.
 pub(crate) struct Capture<'e> {
   /// The read-only context for this architecture: the host and rootfs trees names
   /// are resolved through, the sandbox-side prefix link targets are built on, and
@@ -47,6 +52,15 @@ pub(crate) struct Capture<'e> {
   visited_paths: HashSet<PathBuf>,
   /// Every name already queued, so a name reached twice is examined once.
   visited_sonames: HashSet<String>,
+  /// C-library family members met along the walk, each as the name it was reached
+  /// under and the host file it resolved to, held back rather than decided alone:
+  /// the family must move as one unit, so they wait here until the C library's own
+  /// decision is known and applied to all at once.
+  deferred: Vec<(String, PathBuf)>,
+  /// The decision for the C library, once reached — None until the C library is
+  /// seen. The whole family turns on it: it decides the held-back members once the
+  /// walk is done.
+  libc_verdict: Option<Verdict>,
   /// How many links this pass has written — what the command line reports.
   count_captured: usize,
 }
@@ -74,6 +88,8 @@ impl<'e> Capture<'e> {
       queue,
       visited_paths: HashSet::new(),
       visited_sonames,
+      deferred: Vec::new(),
+      libc_verdict: None,
       count_captured: 0,
     })
   }
@@ -86,8 +102,10 @@ impl<'e> Capture<'e> {
   /// lacks — is skipped silently, as a missing optional library is normal. Two
   /// kinds of name are dropped before any disk lookup: the kernel-supplied
   /// pseudo-libraries that back no file, and the program loader, which is not a
-  /// library the sandbox loader resolves by name. Consumes the pass, since a pass
-  /// runs once.
+  /// library the sandbox loader resolves by name. The C-library family is the one
+  /// thing the walk can't finish on its own: its members are set aside as they're
+  /// met and settled together once the walk has drained and the C library's own
+  /// decision is in hand. Consumes the pass, since a pass runs once.
   pub(crate) fn run(mut self) -> Result<usize> {
     while let Some(soname) = self.queue.pop_front() {
       if Self::is_vdso(&soname) || self.env.arch.is_runtime_linker(&soname) {
@@ -105,25 +123,63 @@ impl<'e> Capture<'e> {
           self.queue.push_back(needed.clone());
         }
       }
-      if self.decide_for(&soname, &path)? == Verdict::UseHost {
-        self.emit_symlink(&soname, &path)?;
+      self.classify(&soname, &path)?;
+    }
+    self.deferred_apply()?;
+    Ok(self.count_captured)
+  }
+
+  /// Decides one library the walk reached, emitting a link at once where the
+  /// host's copy is taken. C-library family members are the exception: each is set
+  /// aside untouched, since the family stands or falls together. The C library
+  /// itself is decided here like any other, but its decision is also remembered,
+  /// since the held-back members are settled by it.
+  fn classify(&mut self, soname: &str, path_host: &Path) -> Result<()> {
+    if GlibcFamily::contains(soname) && soname != "libc.so.6" {
+      self.deferred.push((soname.to_string(), path_host.to_path_buf()));
+      return Ok(());
+    }
+    let verdict = self.decide_for(soname, path_host)?;
+    if soname == "libc.so.6" {
+      self.libc_verdict = Some(verdict);
+    }
+    if verdict == Verdict::UseHost {
+      self.emit_symlink(soname, path_host)?;
+    }
+    Ok(())
+  }
+
+  /// Applies the C library's decision to all the held-back family members at
+  /// once. This enforces the all-or-nothing rule: because the members talk
+  /// through private symbols with no stable cross-release meaning, a host member
+  /// beside a bundled one would break before the program runs, so the family is
+  /// taken from the host only if its C library was, else left to the rootfs. If
+  /// the C library never appeared, keep the bundled family, since taking nothing
+  /// can't mismatch.
+  fn deferred_apply(&mut self) -> Result<()> {
+    let libc_v = self.libc_verdict.unwrap_or(Verdict::KeepRootfs);
+    let entries: Vec<(String, PathBuf)> = self.deferred.drain(..).collect();
+    for (soname, path_host) in entries {
+      if libc_v == Verdict::UseHost {
+        self.emit_symlink(&soname, &path_host)?;
       }
     }
-    Ok(self.count_captured)
+    Ok(())
   }
 
   /// Decides one host library against the rootfs's bundled copy. The bundled copy
   /// is the yardstick: a host library compatible enough to stand in for it is
   /// taken, one that isn't is left alone. When the rootfs has no counterpart
-  /// there's nothing to preserve, so the host copy is taken. The comparison
-  /// itself sets aside the private version namespaces that churn between releases
-  /// without a real interface change, so that churn can't make a host copy look
-  /// spuriously newer.
+  /// there's nothing to preserve, so the host copy is taken. Some libraries
+  /// publish internal version namespaces that churn between releases without a
+  /// real interface change, so the comparison is told which names to disregard for
+  /// this library first, lest that churn make a host copy look spuriously newer.
   fn decide_for(&self, soname: &str, path_host: &Path) -> Result<Verdict> {
     let Some(path_in_rootfs) = self.env.rootfs_tree().lib(soname)? else {
       return Ok(Verdict::UseHost);
     };
-    Verdict::decide(&path_in_rootfs, path_host)
+    let filter = VersionFilter::for_soname(soname);
+    Verdict::decide(&path_in_rootfs, path_host, filter)
   }
 
   /// Links one host library into the architecture's captured-library directory.
