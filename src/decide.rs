@@ -43,15 +43,16 @@ pub enum Verdict {
 impl Verdict {
   /// Decides one bundled-vs-host pair by consulting the comparators strongest
   /// first: published version namespaces, then exported symbols when those are
-  /// inconclusive. The first comparator with a preference wins and the weaker one
-  /// isn't consulted, so a coarse measure never overrides a finer one. Each
-  /// reports a signed leaning (toward bundled or toward host); complete
-  /// indifference all the way down resolves to the host, since the only reason to
-  /// compare is that the host was asked for. The per-library version policy is
-  /// passed in so internal churn the two disagree on isn't mistaken for a real
-  /// difference. A read failure is surfaced rather than treated as a tie, since
-  /// guessing past a missing or malformed object could send the wrong copy in.
-  /// The capture is the only caller, once per library found on both sides.
+  /// inconclusive, then the filename's version suffix as a last resort. The first
+  /// comparator with a preference wins and the weaker ones aren't consulted, so a
+  /// coarse measure never overrides a finer one. Each reports a signed leaning
+  /// (toward bundled or toward host); complete indifference all the way down
+  /// resolves to the host, since the only reason to compare is that the host was
+  /// asked for. The per-library version policy is passed in so internal churn the
+  /// two disagree on isn't mistaken for a real difference. A read failure is
+  /// surfaced rather than treated as a tie, since guessing past a missing or
+  /// malformed object could send the wrong copy in. The capture is the only
+  /// caller, once per library found on both sides.
   pub fn decide(path_file_rootfs: &Path, path_file_host: &Path, filter: &VersionFilter) -> Result<Verdict> {
     for comparator in Comparator::CHAIN {
       let v = comparator.compare(path_file_rootfs, path_file_host, filter)?;

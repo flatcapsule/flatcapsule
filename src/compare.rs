@@ -5,11 +5,11 @@
 //! other libraries were linked against the rootfs ABI and must still find every
 //! symbol. Picking wrong crashes the program before its own code runs.
 //!
-//! A comparator looks at a pair from two progressively coarser angles — the
-//! versioned ABI a library publishes and the symbols it exports — each reducing
-//! its finding to one signed signal: toward the rootfs, toward the host, or
-//! indifferent. The decision step consults them in that order and stops at the
-//! first with a preference.
+//! A comparator looks at a pair from three progressively coarser angles — the
+//! versioned ABI a library publishes, the symbols it exports, and the version
+//! digits in its filename — each reducing its finding to one signed signal:
+//! toward the rootfs, toward the host, or indifferent. The decision step
+//! consults them in that order and stops at the first with a preference.
 //!
 //! It measures divergence and nothing more: it doesn't know which architecture
 //! is in scope, why the capture was requested, or what the consumer does with
@@ -25,12 +25,13 @@ use anyhow::{Context, Result};
 use crate::policy::VersionFilter;
 use crate::shared_object::SharedObject;
 
-/// The two angles a pair of library copies is compared from, strongest first.
+/// The three angles a pair of library copies is compared from, strongest first.
 /// Each measures how the rootfs and host copies diverge, reduced to one signed
 /// signal the decision step reads: positive favours keeping the rootfs copy,
 /// negative favours the host's, zero means no preference (defer to the next).
-/// Both share one "how do two sets of names differ" routine; they part only over
-/// which names they read out of the object.
+/// The version and symbol angles share one "how do two sets of names differ"
+/// routine; only the filename angle, which reads nothing from inside the object,
+/// stands apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparator {
   /// Compares by the versioned ABI each copy publishes — the version names a
@@ -45,19 +46,23 @@ pub enum Comparator {
   /// symbols without regard to grouping — so it speaks only after Versions
   /// abstains.
   Symbols,
+  /// Compares purely by the version numbers in the filenames. Reads nothing from
+  /// inside the library and is least authoritative — filenames can lie — so it's
+  /// the last resort, used only after both stronger angles abstain.
+  Filename,
 }
 
 impl Comparator {
   /// The angles in the order the decision step consults them, strongest first,
   /// so a coarse measure never overrides a finer one that already had a
   /// preference.
-  pub const CHAIN: [Comparator; 2] = [Comparator::Versions, Comparator::Symbols];
+  pub const CHAIN: [Comparator; 3] = [Comparator::Versions, Comparator::Symbols, Comparator::Filename];
 
   /// Compares the rootfs copy against the host copy from this angle, as a signed
   /// signal: positive favours the rootfs copy, negative the host's, zero is
   /// indifference (defer to the next angle). The per-library version policy is
   /// passed because only Versions needs it — it governs which published version
-  /// names count — and the other ignores it. A read failure is surfaced rather
+  /// names count — and the others ignore it. A read failure is surfaced rather
   /// than guessed past, since guessing past a missing or malformed object could
   /// send the wrong copy in.
   pub fn compare(&self, path_file_rootfs: &Path, path_file_host: &Path, filter: &VersionFilter) -> Result<i32> {
@@ -74,6 +79,7 @@ impl Comparator {
         let names_host = Self::symbol_set(path_file_host)?;
         Ok(Self::signed_difference(&names_rootfs, &names_host))
       }
+      Comparator::Filename => Self::filename_compare(path_file_rootfs, path_file_host),
     }
   }
 
@@ -131,11 +137,52 @@ impl Comparator {
     }
     Ok(out)
   }
+
+  /// Compares the rootfs and host copies by the version numbers in their
+  /// filenames, component by component, treating a copy with more components (all
+  /// else equal) as later. If either filename has no usable version, reports
+  /// indifference and lets the decision step apply its host-by-default rule.
+  fn filename_compare(path_file_rootfs: &Path, path_file_host: &Path) -> Result<i32> {
+    let v_rootfs = Self::filename_version(path_file_rootfs);
+    let v_host = Self::filename_version(path_file_host);
+    match (v_rootfs, v_host) {
+      (Some(a), Some(b)) => {
+        for (xa, xb) in a.iter().zip(b.iter()) {
+          if xa != xb {
+            return Ok(if xa > xb { 1 } else { -1 });
+          }
+        }
+        Ok(a.len().cmp(&b.len()) as i32)
+      }
+      _ => Ok(0),
+    }
+  }
+
+  /// The version a filename advertises: the run of digits after the `.so.`
+  /// suffix, split into ordered numeric components for place-by-place comparison.
+  /// A filename with no usable version digits yields None, the signal for no
+  /// evidence either way.
+  fn filename_version(path_file: &Path) -> Option<Vec<u32>> {
+    let name = path_file.file_name()?.to_str()?;
+    let after_so = name
+      .rfind(".so.")
+      .map(|i| &name[i + 4..])
+      .or_else(|| name.strip_suffix(".so"))?;
+    let parts: Vec<u32> = after_so.split('.').filter_map(|s| s.parse().ok()).collect();
+    if parts.is_empty() { None } else { Some(parts) }
+  }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn filename_version_parse() {
+    assert_eq!(Comparator::filename_version(Path::new("libfoo.so.0.22.0")), Some(vec![0, 22, 0]));
+    assert_eq!(Comparator::filename_version(Path::new("libwayland-client.so.0.22.0")), Some(vec![0, 22, 0]));
+    assert_eq!(Comparator::filename_version(Path::new("libfoo.so")), None);
+  }
 
   #[test]
   fn signed_difference_favours_strict_superset() {
