@@ -20,8 +20,9 @@
 //! separate consumer that reads the manifest.
 //!
 //! The modules below are the public surface the CLI drives: the per-architecture
-//! facts, the sound server detection, the discovery walk and the links it emits,
-//! the command-line grammar and dispatch, the host-vs-rootfs comparison and the
+//! facts, the sound server detection, the discovery walk and the classification
+//! that emits the links, the command-line grammar and dispatch, the
+//! host-vs-rootfs comparison and the
 //! decision it feeds, the validated run context, the read-only inspection itself
 //! — card probe, availability check, and the records the reports are shaped into
 //! — the manifest schema, the governing policy the comparison and the capture
@@ -45,3 +46,4 @@ pub mod policy;
 pub mod seeds;
 pub mod shared_object;
 pub mod tree;
+pub mod walk;

@@ -11,6 +11,7 @@ use crate::arch::Arch;
 use crate::capture::Capture;
 use crate::manifest::{EntryManifest, Manifest};
 use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
+use crate::walk::walker::Walker;
 use crate::{env, inspect};
 
 use crate::internal::report::Report;
@@ -36,8 +37,9 @@ impl GenerateArgs {
   /// Runs a capture: validates the paths into the run context (a bad rootfs,
   /// host, or prefix is refused here, not midway through a walk), settles which
   /// architectures are in scope — those named on the command line, else those the
-  /// rootfs's loaders show it can run — and captures each in turn from the GPU
-  /// seed libraries, printing the architectures and each one's tally to stderr.
+  /// rootfs's loaders show it can run — and, for each, walks the GPU seed
+  /// libraries to the closure they reach and hands that closure to the capture,
+  /// printing the architectures and each one's tally to stderr.
   /// Once every architecture is through, the manifest recording them is written
   /// under the output root, so a run that fails partway leaves none. Standard
   /// output stays empty: a capture leaves a tree and a record, not a report.
@@ -54,8 +56,11 @@ impl GenerateArgs {
     let seeds: Vec<&str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
     let mut entries = Vec::new();
     for arch in arches {
-      let count_captured = Capture::new(env.narrow(arch), &seeds)
-        .and_then(Capture::run)
+      let closure = Walker::new(env.narrow(arch), &seeds)
+        .run()
+        .with_context(|| format!("walk for {}", arch.tuple))?;
+      let count_captured = Capture::new(env.narrow(arch))
+        .and_then(|capture| capture.run(&closure))
         .with_context(|| format!("capture for {}", arch.tuple))?;
       eprintln!("flatcapsule: {}: {} captured", arch.tuple, count_captured);
       entries.push(EntryManifest {
