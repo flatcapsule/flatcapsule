@@ -9,7 +9,9 @@ use anyhow::{Context, Result};
 
 use crate::arch::Arch;
 use crate::capture::Capture;
+use crate::env::ArchEnv;
 use crate::manifest::{EntryManifest, Manifest};
+use crate::outcome::LdLinuxPair;
 use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
 use crate::walk::walker::Walker;
 use crate::{env, inspect};
@@ -59,17 +61,47 @@ impl GenerateArgs {
       let closure = Walker::new(env.narrow(arch), &seeds)
         .run()
         .with_context(|| format!("walk for {}", arch.tuple))?;
-      let count_captured = Capture::new(env.narrow(arch))
+      let (count_captured, libc_was_captured) = Capture::new(env.narrow(arch))
         .and_then(|capture| capture.run(&closure))
         .with_context(|| format!("capture for {}", arch.tuple))?;
       eprintln!("flatcapsule: {}: {} captured", arch.tuple, count_captured);
+      let pair = if libc_was_captured {
+        Some(ld_linux_pair(env.narrow(arch))?)
+      } else {
+        None
+      };
       entries.push(EntryManifest {
         tuple: arch.tuple.to_string(),
         path_dir_lib: format!("lib/{}", arch.tuple),
+        path_file_ld_linux_override: pair.as_ref().map(|p| p.path_file_host.clone()),
+        path_file_pt_interp: arch.pt_interp.to_string(),
+        paths_file_pt_interp_aliases: arch.ld_linux_aliases.iter().map(|s| s.to_string()).collect(),
+        path_file_pt_interp_canonical: pair.map(|p| p.path_file_rootfs),
       });
     }
     Manifest { archs: entries }.write(&env.path_dir_out)
   }
+}
+
+/// Resolves the matched loader pair, only called when the host C library was
+/// taken: the bundled loader can't be trusted to start the program, so the host's
+/// own loader and the rootfs path it stands in front of are both resolved to real
+/// files and returned as one pair the consumer overrides the loader by. If either
+/// side can't be resolved it's an error with the architecture named, since an
+/// incomplete pair would crash every program before its entry point.
+fn ld_linux_pair(env_arch: ArchEnv<'_>) -> Result<LdLinuxPair> {
+  let host_real = env_arch
+    .host_tree()
+    .ld_linux()
+    .with_context(|| format!("locating host ld-linux for {}", env_arch.arch.tuple))?;
+  let rootfs_real = env_arch
+    .rootfs_tree()
+    .ld_linux()
+    .with_context(|| format!("locating rootfs ld-linux destination for {}", env_arch.arch.tuple))?;
+  Ok(LdLinuxPair {
+    path_file_host: host_real.to_string_lossy().into_owned(),
+    path_file_rootfs: rootfs_real.to_string_lossy().into_owned(),
+  })
 }
 
 impl AnalyzeGpuArgs {

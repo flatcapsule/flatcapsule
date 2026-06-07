@@ -126,16 +126,17 @@ impl<'e> ArchEnv<'e> {
   }
 
   /// A view of the host filesystem scoped to this architecture, for resolving
-  /// sonames. Lets the discovery walk reach the host without restating where it
-  /// lives or which architecture is in scope.
+  /// sonames and the host loader. Lets the discovery walk and the loader
+  /// resolution reach the host without restating where it lives or which
+  /// architecture is in scope.
   pub fn host_tree(&self) -> Tree<'e> {
     Tree::host(self.arch, &self.env.path_dir_host)
   }
 
   /// A view of the bundled rootfs scoped to this architecture, for finding a
-  /// library's bundled counterpart. The rootfs counterpart to
-  /// [`host_tree`](Self::host_tree), so the comparison locates that copy under
-  /// the same search order and wrong-architecture rejection the host walk uses.
+  /// library's bundled counterpart and the loader-override destination. The
+  /// rootfs counterpart to [`host_tree`](Self::host_tree); confines symlink
+  /// resolution to the root, as a program running inside it would.
   pub fn rootfs_tree(&self) -> Tree<'e> {
     Tree::rootfs(self.arch, &self.env.path_dir_rootfs)
   }

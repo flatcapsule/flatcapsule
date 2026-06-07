@@ -72,16 +72,18 @@ impl<'e> Capture<'e> {
   }
 
   /// Decides the whole inventory and returns how many libraries were taken from
-  /// the host. Ordering is the point: ordinary libraries are decided and acted on
-  /// directly, but the C-library family can't be touched until the C library's
-  /// decision exists, and the family's runtime helpers can't be gathered until
-  /// the family is known to be taken — so classification comes first, then the
-  /// family-wide steps, in that order. Consumes the pass, since a pass runs once.
-  pub(crate) fn run(mut self, closure: &[Entry]) -> Result<usize> {
+  /// the host, and whether the host's C library was among them (which the command
+  /// layer reads to know it must also override the program loader). Ordering is
+  /// the point: ordinary libraries are decided and acted on directly, but the
+  /// C-library family can't be touched until the C library's decision exists, and
+  /// the family's runtime helpers can't be gathered until the family is known to
+  /// be taken — so classification comes first, then the family-wide steps, in that
+  /// order. Consumes the pass, since a pass runs once.
+  pub(crate) fn run(mut self, closure: &[Entry]) -> Result<(usize, bool)> {
     self.classify(closure)?;
     self.deferred_apply()?;
     self.relatives_capture()?;
-    Ok(self.captured.len())
+    Ok((self.captured.len(), self.libc_was_captured()))
   }
 
   /// Decides every library that can be decided alone, emitting a link at once
@@ -166,6 +168,15 @@ impl<'e> Capture<'e> {
       self.emit_symlink(entry)?;
     }
     Ok(())
+  }
+
+  /// Whether the host's own C library was the one taken — the fact the rest of
+  /// the run depends on, most of all the program loader, which must be overridden
+  /// to the host's in lockstep with a host C library or the process won't reach
+  /// its entry point. A family never settled, or settled toward the rootfs, reads
+  /// as no.
+  fn libc_was_captured(&self) -> bool {
+    self.libc_verdict == Some(Verdict::UseHost)
   }
 
   /// Decides one host library against the rootfs's bundled copy. The bundled copy

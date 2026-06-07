@@ -44,11 +44,11 @@ impl Manifest {
 }
 
 /// Everything the consumer needs to wire up one architecture inside the sandbox.
-/// A machine may run binaries of more than one width, each with its own library
-/// directory; this names one of them and where its captured libraries went.
-/// Produced by capturing one architecture and collected into the whole-run
-/// manifest. Purely declarative — it states what to bind and where, and leaves the
-/// binding to the consumer.
+/// A machine may run binaries of more than one width, each with its own loader
+/// and library directory; this gathers all of that for one of them. Produced by
+/// capturing one architecture and collected into the whole-run manifest. Purely
+/// declarative — it states what to bind and where, and leaves the binding to the
+/// consumer.
 #[derive(Debug, Clone, Serialize)]
 pub struct EntryManifest {
   /// The multiarch name of this architecture, doubling as its identity throughout
@@ -61,4 +61,27 @@ pub struct EntryManifest {
   /// search it ahead of the rootfs's own libraries, so the host's driver userspace
   /// wins wherever it was taken.
   pub path_dir_lib: String,
+  /// The host's program loader on the outer filesystem, recorded only when the
+  /// host C library was taken over the bundled one. Capturing the C library
+  /// without overriding the loader would crash the process before its entry point,
+  /// so the two travel as a matched pair: present exactly when the loader must be
+  /// overridden, absent when the bundled loader is the right one to keep. Given as
+  /// a plain host path, not sandbox-relative, since the consumer resolves it while
+  /// setting up the binds — before the sandbox exists.
+  pub path_file_ld_linux_override: Option<String>,
+  /// The loader path the kernel reads out of this architecture's executables. When
+  /// an override is in force, this is the destination it stands in front of —
+  /// where a running program looks for its loader, so where the host loader must
+  /// appear.
+  pub path_file_pt_interp: String,
+  /// Other paths that name the same loader across distributions. Any that exist in
+  /// the rootfs must also get the override, so a program expecting the loader under
+  /// any of these names still finds the host one.
+  pub paths_file_pt_interp_aliases: Vec<String>,
+  /// The loader destination after every rootfs symlink is followed to a single
+  /// real file, present alongside the override for the same reason it exists. The
+  /// consumer prefers this over the nominal loader path and its aliases because a
+  /// bind can't be planted on a path whose parent is itself a symlink — only the
+  /// resolved real-file location is a valid mount point.
+  pub path_file_pt_interp_canonical: Option<String>,
 }

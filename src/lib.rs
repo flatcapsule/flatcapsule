@@ -25,8 +25,9 @@
 //! host-vs-rootfs comparison and the
 //! decision it feeds, the validated run context, the read-only inspection itself
 //! — card probe, availability check, and the records the reports are shaped into
-//! — the manifest schema, the governing policy the comparison and the capture
-//! both consult, the seed libraries a walk starts from and the parts
+//! — the manifest schema, the structured step outputs, the governing policy the
+//! comparison and the capture both consult, the seed libraries a walk starts
+//! from and the parts
 //! list the audio side is checked against, the ELF reader that tells one
 //! architecture's libraries from another's and lists what each needs and
 //! exports, the filesystem view a library is looked for through, and the
@@ -42,6 +43,7 @@ pub mod env;
 pub mod inspect;
 pub mod internal;
 pub mod manifest;
+pub mod outcome;
 pub mod policy;
 pub mod seeds;
 pub mod shared_object;
