@@ -5,8 +5,8 @@
 //! through private versioned symbols that change every release. And a library's
 //! published version namespace is partly internal churn that signals no real ABI
 //! change. This module holds that governing knowledge: the membership of the
-//! indivisible C-library family, and the per-library policy deciding which
-//! version names count.
+//! indivisible C-library family, the extra helpers that must accompany it when
+//! taken, and the per-library policy deciding which version names count.
 //!
 //! It's consulted from two places — the comparators and the capture — so it
 //! lives apart from both. Policy only: it performs no comparison, reads no file,
@@ -35,6 +35,19 @@ const GLIBC_FAMILY: &[&str] = &[
   "libutil.so.1",
 ];
 
+/// The name-service backends the C library's own release ships and opens by name
+/// at runtime, rather than declaring them as ordinary dependencies, so the walk
+/// never sees them. Built and versioned alongside the rest of the family, so
+/// whenever the host C library is taken these must be too, or a runtime lookup
+/// would land on a stale rootfs copy. The capture uses this to gather them in
+/// deliberately.
+const GLIBC_RELATIVES: &[&str] = &[
+  "libnss_compat.so.2",
+  "libnss_db.so.2",
+  "libnss_dns.so.2",
+  "libnss_files.so.2",
+];
+
 /// Policy for an ordinary library: every published version name is real ABI and
 /// counts. The fallback when a library has no version-namespace quirks to
 /// suppress.
@@ -60,8 +73,8 @@ pub const LIBCRYPT_FILTER: VersionFilter = VersionFilter {
 /// built and released together and bound by private symbols with no stable
 /// cross-release meaning, so the only safe outcomes are taking the whole family
 /// from the host or keeping the whole family from the rootfs — never a mix. This
-/// type answers the one policy question the capture has to ask: which libraries
-/// are in the family.
+/// type answers two policy questions: which libraries are in the family, and
+/// which extra helpers must come with it when it's taken from the host.
 pub struct GlibcFamily;
 
 impl GlibcFamily {
@@ -71,6 +84,22 @@ impl GlibcFamily {
   /// host and rootfs.
   pub fn contains(soname: &str) -> bool {
     GLIBC_FAMILY.iter().any(|s| *s == soname)
+  }
+
+  /// The support libraries the C library loads itself at runtime — the ones the
+  /// walk never sees because they aren't declared as dependencies. The capture
+  /// uses this only once the family is taken from the host, so a runtime lookup
+  /// loading one finds the matching host copy rather than a stale rootfs one.
+  pub fn relatives() -> &'static [&'static str] {
+    GLIBC_RELATIVES
+  }
+
+  /// Whether a library is one of the C library's runtime relatives. Lets the
+  /// capture, while walking the relatives' closure, tell a relative (taken from
+  /// the host unconditionally) from the ordinary dependencies around it (compared
+  /// against the rootfs).
+  pub fn is_relative(soname: &str) -> bool {
+    GLIBC_RELATIVES.iter().any(|s| *s == soname)
   }
 }
 

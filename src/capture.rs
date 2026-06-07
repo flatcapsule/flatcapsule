@@ -25,12 +25,13 @@ use crate::decide::Verdict;
 use crate::env::ArchEnv;
 use crate::policy::{GlibcFamily, VersionFilter};
 use crate::walk::Entry;
+use crate::walk::walker::Walker;
 
 /// One architecture's capture: decides and emits for its inventory, holding the
 /// running results. Most libraries are acted on as they're classified, but the
 /// C-library family can't be settled until the C library's own decision is
-/// known — so this holds the family members set aside to await that decision,
-/// the decision once reached, and how many links have been written. Bound to one
+/// known — so this holds the libraries already taken, the family members set
+/// aside to await that decision, and the decision once reached. Bound to one
 /// architecture and its run context, alive only for one architecture's pass: the
 /// command layer builds it, hands it the inventory, and reads back the tally.
 pub(crate) struct Capture<'e> {
@@ -39,21 +40,24 @@ pub(crate) struct Capture<'e> {
   /// where the emitted links go. Everything this step looks up or writes goes
   /// through it.
   env: ArchEnv<'e>,
+  /// The name every library taken from the host so far this pass was emitted
+  /// under. Its length is the tally the command line reports, and the relatives
+  /// step reads it to leave a library it already took alone.
+  captured: Vec<String>,
   /// C-library family members seen while classifying, held back rather than
   /// decided alone: the family must move as one unit, so they wait here until the
   /// C library's own decision is known and applied to all at once.
   deferred: Vec<Entry>,
   /// The decision for the C library, once reached — None until the C library is
   /// seen. The whole family turns on it: it decides the held-back members once
-  /// classification is done.
+  /// classification is done, and whether the family's runtime helpers are
+  /// gathered at all.
   libc_verdict: Option<Verdict>,
-  /// How many links this pass has written — what the command line reports.
-  count_captured: usize,
 }
 
 impl<'e> Capture<'e> {
-  /// Starts a fresh pass for the architecture the context names, with an empty
-  /// tally and no decision yet. Creates this architecture's captured-library
+  /// Starts a fresh pass for the architecture the context names, with empty
+  /// results and no decision yet. Creates this architecture's captured-library
   /// directory up front so later emission never has to check it exists. Fails
   /// only if that directory can't be created.
   pub(crate) fn new(env: ArchEnv<'e>) -> Result<Self> {
@@ -61,21 +65,23 @@ impl<'e> Capture<'e> {
       .with_context(|| format!("creating {}", env.path_dir_out_lib().display()))?;
     Ok(Self {
       env,
+      captured: Vec::new(),
       deferred: Vec::new(),
       libc_verdict: None,
-      count_captured: 0,
     })
   }
 
   /// Decides the whole inventory and returns how many libraries were taken from
   /// the host. Ordering is the point: ordinary libraries are decided and acted on
   /// directly, but the C-library family can't be touched until the C library's
-  /// decision exists — so classification comes first, then the family-wide step.
-  /// Consumes the pass, since a pass runs once.
+  /// decision exists, and the family's runtime helpers can't be gathered until
+  /// the family is known to be taken — so classification comes first, then the
+  /// family-wide steps, in that order. Consumes the pass, since a pass runs once.
   pub(crate) fn run(mut self, closure: &[Entry]) -> Result<usize> {
     self.classify(closure)?;
     self.deferred_apply()?;
-    Ok(self.count_captured)
+    self.relatives_capture()?;
+    Ok(self.captured.len())
   }
 
   /// Decides every library that can be decided alone, emitting a link at once
@@ -118,6 +124,50 @@ impl<'e> Capture<'e> {
     Ok(())
   }
 
+  /// Captures the glibc relatives, but only when the host C library
+  /// was taken — a relative beside a mismatched rootfs C library
+  /// would break. Just the precondition gate; the work is
+  /// [`capture_relative_closure`], split out so it can be tested
+  /// without a C-library verdict to stand on.
+  fn relatives_capture(&mut self) -> Result<()> {
+    if self.libc_verdict != Some(Verdict::UseHost) {
+      return Ok(());
+    }
+    self.capture_relative_closure()
+  }
+
+  /// Captures each glibc relative together with the libraries it links against,
+  /// so a relative taken from the host never reaches at runtime for a dependency
+  /// the rootfs can't supply. Walks the relatives as seeds to their full closure
+  /// — reusing the GPU walk — and classifies every library found. The walk drops
+  /// any relative the host lacks, so none needs a presence check first.
+  fn capture_relative_closure(&mut self) -> Result<()> {
+    let closure = Walker::new(self.env, GlibcFamily::relatives()).run()?;
+    for entry in &closure {
+      self.classify_relative_entry(entry)?;
+    }
+    Ok(())
+  }
+
+  /// Classifies one library from the relatives' closure. An already-captured one
+  /// is skipped. The relatives and any C-library family members among their
+  /// dependencies are taken from the host unconditionally, to stay matched to the
+  /// host C library this path runs under. Every other dependency is compared
+  /// against the rootfs like a seed-closure library — taken from the host only
+  /// where it wins or the rootfs has nothing at that soname.
+  fn classify_relative_entry(&mut self, entry: &Entry) -> Result<()> {
+    if self.captured.contains(&entry.soname) {
+      return Ok(());
+    }
+    if GlibcFamily::contains(&entry.soname) || GlibcFamily::is_relative(&entry.soname) {
+      return self.emit_symlink(entry);
+    }
+    if self.decide_for(entry)? == Verdict::UseHost {
+      self.emit_symlink(entry)?;
+    }
+    Ok(())
+  }
+
   /// Decides one host library against the rootfs's bundled copy. The bundled copy
   /// is the yardstick: a host library compatible enough to stand in for it is
   /// taken, one that isn't is left alone. When the rootfs has no counterpart
@@ -139,13 +189,14 @@ impl<'e> Capture<'e> {
   /// inside the sandbox, beneath the host-bind prefix, since the loader follows
   /// the link far later and on the far side of that boundary. Any stale link from
   /// an earlier run under the same name is removed first, so a second run into
-  /// the same output converges instead of failing.
+  /// the same output converges instead of failing, and the name is recorded as
+  /// one the pass has already taken.
   fn emit_symlink(&mut self, entry: &Entry) -> Result<()> {
     let target_in_sandbox = self.env.env.target_in_sandbox(&entry.path_host);
     let path_link = self.env.path_dir_out_lib().join(&entry.soname);
     let _ = fs::remove_file(&path_link);
     symlink(&target_in_sandbox, &path_link).with_context(|| format!("symlinking {}", path_link.display()))?;
-    self.count_captured += 1;
+    self.captured.push(entry.soname.clone());
     Ok(())
   }
 }
