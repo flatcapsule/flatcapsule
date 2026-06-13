@@ -23,6 +23,7 @@ use anyhow::{Context, Result};
 
 use crate::decide::Verdict;
 use crate::env::ArchEnv;
+use crate::outcome::CaptureOutcome;
 use crate::policy::{GlibcFamily, VersionFilter};
 use crate::walk::Entry;
 use crate::walk::walker::Walker;
@@ -71,19 +72,23 @@ impl<'e> Capture<'e> {
     })
   }
 
-  /// Decides the whole inventory and returns how many libraries were taken from
-  /// the host, and whether the host's C library was among them (which the command
-  /// layer reads to know it must also override the program loader). Ordering is
-  /// the point: ordinary libraries are decided and acted on directly, but the
+  /// Decides the whole inventory and returns the libraries taken from the host,
+  /// and whether the host's C library was among them (which the command layer
+  /// reads to know it must also override the program loader). Ordering is the
+  /// point: ordinary libraries are decided and acted on directly, but the
   /// C-library family can't be touched until the C library's decision exists, and
   /// the family's runtime helpers can't be gathered until the family is known to
   /// be taken — so classification comes first, then the family-wide steps, in that
   /// order. Consumes the pass, since a pass runs once.
-  pub(crate) fn run(mut self, closure: &[Entry]) -> Result<(usize, bool)> {
+  pub(crate) fn run(mut self, closure: &[Entry]) -> Result<CaptureOutcome> {
     self.classify(closure)?;
     self.deferred_apply()?;
     self.relatives_capture()?;
-    Ok((self.captured.len(), self.libc_was_captured()))
+    let libc_was_captured = self.libc_was_captured();
+    Ok(CaptureOutcome {
+      captured: self.captured,
+      libc_was_captured,
+    })
   }
 
   /// Decides every library that can be decided alone, emitting a link at once

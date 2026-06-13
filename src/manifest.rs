@@ -27,6 +27,12 @@ pub struct Manifest {
   /// one per architecture, and the consumer binds each so a process of any width
   /// finds its matching loader and libraries.
   pub archs: Vec<EntryManifest>,
+  /// Where, relative to the output root, the reissued Vulkan driver manifests
+  /// were written, for the consumer to mount over the sandbox's own. Empty when
+  /// nothing was reissued — no host driver manifest named a captured library — in
+  /// which case the bundled rootfs's own manifests are the right ones and stand
+  /// as they are.
+  pub path_dir_vulkan_icd: String,
 }
 
 impl Manifest {

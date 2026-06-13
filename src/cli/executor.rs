@@ -5,11 +5,14 @@
 //! supplies their inputs, names the scope the reported lines hang under, and
 //! prints to stderr what the run is doing.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 
 use crate::arch::Arch;
 use crate::capture::Capture;
 use crate::env::ArchEnv;
+use crate::icd::IcdRewriter;
 use crate::manifest::{EntryManifest, Manifest};
 use crate::outcome::LdLinuxPair;
 use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
@@ -42,9 +45,12 @@ impl GenerateArgs {
   /// rootfs's loaders show it can run — and, for each, walks the GPU seed
   /// libraries to the closure they reach and hands that closure to the capture,
   /// printing the architectures and each one's tally to stderr.
-  /// Once every architecture is through, the manifest recording them is written
-  /// under the output root, so a run that fails partway leaves none. Standard
-  /// output stays empty: a capture leaves a tree and a record, not a report.
+  /// Once every architecture is through, the names they took are pooled into one
+  /// set and the host's Vulkan driver manifests are reissued against it — the
+  /// judgement is run-wide, so a driver taken for any architecture counts — and
+  /// the manifest recording all of it is written under the output root, so a run
+  /// that fails partway leaves none. Standard output stays empty: a capture
+  /// leaves a tree and a record, not a report.
   pub fn run(self) -> Result<()> {
     let env = env::Env::from_paths(&self.rootfs, &self.host, &self.host_prefix.to_string_lossy(), &self.out)?;
 
@@ -57,15 +63,17 @@ impl GenerateArgs {
 
     let seeds: Vec<&str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
     let mut entries = Vec::new();
+    let mut sonames_captured: HashSet<String> = HashSet::new();
     for arch in arches {
       let closure = Walker::new(env.narrow(arch), &seeds)
         .run()
         .with_context(|| format!("walk for {}", arch.tuple))?;
-      let (count_captured, libc_was_captured) = Capture::new(env.narrow(arch))
+      let outcome = Capture::new(env.narrow(arch))
         .and_then(|capture| capture.run(&closure))
         .with_context(|| format!("capture for {}", arch.tuple))?;
-      eprintln!("flatcapsule: {}: {} captured", arch.tuple, count_captured);
-      let pair = if libc_was_captured {
+      eprintln!("flatcapsule: {}: {} captured", arch.tuple, outcome.captured.len());
+      sonames_captured.extend(outcome.captured);
+      let pair = if outcome.libc_was_captured {
         Some(ld_linux_pair(env.narrow(arch))?)
       } else {
         None
@@ -79,7 +87,19 @@ impl GenerateArgs {
         path_file_pt_interp_canonical: pair.map(|p| p.path_file_rootfs),
       });
     }
-    Manifest { archs: entries }.write(&env.path_dir_out)
+
+    let path_dir_vulkan_icd = IcdRewriter::new(&env)
+      .run(&sonames_captured)
+      .context("reissuing Vulkan driver manifests")?
+      .unwrap_or_default();
+
+    Manifest {
+      archs: entries,
+      path_dir_vulkan_icd,
+    }
+    .write(&env.path_dir_out)?;
+    eprintln!("flatcapsule: wrote manifest to {}", env.path_dir_out.join("manifest.json").display());
+    Ok(())
   }
 }
 

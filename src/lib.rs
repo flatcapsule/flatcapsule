@@ -13,8 +13,11 @@
 //! host's graphics stack reaches, compares each library on both sides for
 //! compatibility — except the C library and its kin, which are taken or kept as
 //! one unit — and writes a per-architecture tree of symlinks pointing back at
-//! the host's real files wherever the host's copy is the one to use, plus a
-//! manifest describing what to bind and where. It never modifies the host or the
+//! the host's real files wherever the host's copy is the one to use. Once every
+//! architecture is through it reissues the host's Vulkan driver manifests for the
+//! drivers it took, so the sandbox's own library search resolves them to the
+//! captured copies, and writes a manifest describing what to bind and where. It
+//! never modifies the host or the
 //! bundled rootfs, never loads the code it reads, writes nowhere but the output
 //! directory it was given, and never performs the binds — that last step is a
 //! separate consumer that reads the manifest.
@@ -23,7 +26,8 @@
 //! facts, the sound server detection, the discovery walk and the classification
 //! that emits the links, the command-line grammar and dispatch, the
 //! host-vs-rootfs comparison and the
-//! decision it feeds, the validated run context, the read-only inspection itself
+//! decision it feeds, the validated run context, the reissue of the host's
+//! Vulkan driver manifests, the read-only inspection itself
 //! — card probe, availability check, and the records the reports are shaped into
 //! — the manifest schema, the structured step outputs, the governing policy the
 //! comparison and the capture both consult, the seed libraries a walk starts
@@ -40,6 +44,7 @@ pub mod cli;
 pub mod compare;
 pub mod decide;
 pub mod env;
+pub mod icd;
 pub mod inspect;
 pub mod internal;
 pub mod manifest;
