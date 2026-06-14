@@ -30,6 +30,7 @@ pub const GPU_VENDOR_NEUTRAL: &[&str] = &[
   "libGLX.so.0",
   "libGLdispatch.so.0",
   "libOpenGL.so.0",
+  "libOpenCL.so.1",
   // Mesa
   "libEGL_mesa.so.0",
   "libGLX_mesa.so.0",
@@ -40,13 +41,25 @@ pub const GPU_VENDOR_NEUTRAL: &[&str] = &[
   "libvulkan.so.1",
   // VDPAU + VA-API for video accel
   "libvdpau.so.1",
+  "libva.so.1",
   "libva.so.2",
+  "libva-drm.so.1",
   "libva-drm.so.2",
+  "libva-glx.so.1",
   "libva-glx.so.2",
+  "libva-x11.so.1",
   "libva-x11.so.2",
+  "libva-wayland.so.1",
   "libva-wayland.so.2",
   // DRM
   "libdrm.so.2",
+  "libdrm_amdgpu.so.1",
+  "libdrm_etnaviv.so.1",
+  "libdrm_freedreno.so.1",
+  "libdrm_intel.so.1",
+  "libdrm_nouveau.so.2",
+  "libdrm_radeon.so.1",
+  "libdrm_tegra.so.0",
 ];
 
 /// Mesa's Vulkan drivers, which are never linked directly: the Vulkan loader
