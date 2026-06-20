@@ -1,0 +1,113 @@
+//! Runs one capture in order: capture host libraries for each architecture, then
+//! reissue the host's Vulkan driver manifests, then write the manifest. This
+//! module only sequences the steps and collects their outputs into the manifest;
+//! the actual work — comparing libraries, reissuing a driver manifest — lives in
+//! the subsystems it calls.
+
+use anyhow::{Context, Result};
+
+use crate::arch::Arch;
+use crate::env::Env;
+use crate::icd;
+use crate::manifest::Manifest;
+use crate::outcome::CapturePool;
+use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
+
+/// State for one capture run: the run context, the architectures and seed
+/// libraries to start from, and the results collected from each step.
+pub struct Resolver<'e> {
+  /// Run context (host path, rootfs path, output dir); read-only, shared by
+  /// every step.
+  env: &'e Env,
+  /// Libraries each per-architecture dependency walk starts from.
+  seeds: Vec<&'static str>,
+  /// Architectures to capture for, either given by the user or detected from
+  /// the bundled rootfs.
+  arches: Vec<&'static Arch>,
+  /// Results collected so far: one per-architecture capture pass is folded in
+  /// as it completes.
+  captured: CapturePool,
+  /// Where, relative to the output root, the reissued Vulkan driver manifests
+  /// were written, folded in when that step completes.
+  path_dir_vulkan_icd: String,
+}
+
+impl<'e> Resolver<'e> {
+  /// Builds a `Resolver`, gathering the seed libraries every walk starts from and
+  /// resolving the architectures: the explicit list when given, otherwise those
+  /// the bundled rootfs can run. Errors here (unknown architecture, or a rootfs
+  /// that can run none) so the run fails before any capture work begins.
+  pub fn new(env: &'e Env, arches_explicit: &[String]) -> Result<Self> {
+    let seeds: Vec<&'static str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
+    let arches: Vec<&'static Arch> = if arches_explicit.is_empty() {
+      Arch::detect_in(&env.path_dir_rootfs)?
+    } else {
+      Arch::by_tuples(arches_explicit)?
+    };
+    Ok(Self {
+      env,
+      seeds,
+      arches,
+      captured: CapturePool::new(),
+      path_dir_vulkan_icd: String::new(),
+    })
+  }
+
+  /// Runs the whole capture: capture host libraries for every architecture first
+  /// (the later steps need to know what was taken), then reissue the Vulkan
+  /// driver manifests, then write the manifest. Any step's error aborts the run,
+  /// so no manifest is written for a partial capture.
+  pub fn run(&mut self) -> Result<()> {
+    self.capture_closure()?;
+    self.rewrite_icds()?;
+    self.write_manifest()?;
+    Ok(())
+  }
+
+  /// Captures the shared library closure. Each per-architecture pass gets an
+  /// `Env` narrowed to one architecture, runs the pipeline against it, and folds
+  /// the result into `captured`: the per-architecture manifest entry plus the set
+  /// of libraries taken (which the driver manifest reissue reads later). Each
+  /// architecture's tally is printed to stderr.
+  fn capture_closure(&mut self) -> Result<()> {
+    eprintln!("flatcapsule: arches: {}", self.arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
+
+    for arch in &self.arches {
+      let env_arch = self.env.narrow(arch);
+
+      let outcome = crate::gpu::Pipeline::new(env_arch, &self.seeds)
+        .run()
+        .with_context(|| format!("gpu pipeline for {}", arch.tuple))?;
+
+      eprintln!("flatcapsule: {}: {} captured", arch.tuple, outcome.libs_captured.len());
+
+      self.captured.absorb(outcome);
+    }
+    Ok(())
+  }
+
+  /// Reissues the host's Vulkan driver manifests for the captured drivers and
+  /// records where they were written. Runs after every architecture is captured
+  /// because it acts on the full set of taken libraries. See `icd` for the
+  /// reissue itself.
+  fn rewrite_icds(&mut self) -> Result<()> {
+    self.path_dir_vulkan_icd = icd::IcdRewriter::new(self.env)
+      .run(&self.captured)
+      .context("reissuing Vulkan driver manifests")?
+      .unwrap_or_default();
+    Ok(())
+  }
+
+  /// Assembles the manifest from everything collected and writes it under the
+  /// output dir. This is the producer side of the manifest contract: it states
+  /// what was captured and every mount it requires, not how a mount is performed.
+  fn write_manifest(&self) -> Result<()> {
+    let top = Manifest {
+      archs: self.captured.archs.clone(),
+      path_dir_vulkan_icd: self.path_dir_vulkan_icd.clone(),
+    };
+    top.write(&self.env.path_dir_out)?;
+    eprintln!("flatcapsule: wrote manifest to {}", self.env.path_dir_out.join("manifest.json").display());
+    Ok(())
+  }
+}

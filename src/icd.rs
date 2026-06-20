@@ -16,7 +16,6 @@
 //! every architecture is captured: which manifests to rewrite is decided against
 //! the full set of taken libraries.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,10 +24,11 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 
 use crate::env::Env;
+use crate::outcome::CapturePool;
 
 /// Reissues the host's Vulkan driver manifests. Binds the one piece of context
 /// this needs — where the host root is and where output is assembled — so the
-/// reissue is one call once the captured-library set is known. The command layer
+/// reissue is one call once the captured-library set is known. The resolver
 /// builds one after every architecture is captured; nothing else uses it.
 pub(crate) struct IcdRewriter<'e> {
   /// The run's shared, read-only context, borrowed because this step neither
@@ -63,7 +63,7 @@ impl<'e> IcdRewriter<'e> {
   /// created and each reissued form written. This leaves no empty directory behind
   /// for a run that touches nothing, without the writing step tracking whether it
   /// acted first.
-  pub(crate) fn run(&self, captured: &HashSet<String>) -> Result<Option<String>> {
+  pub(crate) fn run(&self, captured: &CapturePool) -> Result<Option<String>> {
     let rewrites = self.rewrites_collect(captured)?;
     if rewrites.is_empty() {
       return Ok(None);
@@ -88,7 +88,7 @@ impl<'e> IcdRewriter<'e> {
   /// local-override copy, written second, wins. Manifests naming no driver
   /// library, or whose library was kept from the bundled root, are skipped here,
   /// so the committing phase needs no judgment of its own.
-  fn rewrites_collect(&self, captured: &HashSet<String>) -> Result<Vec<(OsString, Value)>> {
+  fn rewrites_collect(&self, captured: &CapturePool) -> Result<Vec<(OsString, Value)>> {
     let mut rewrites: Vec<(OsString, Value)> = Vec::new();
     for path_dir_icds_host in &self.host_icd_dirs() {
       if !path_dir_icds_host.exists() {
@@ -139,7 +139,7 @@ impl<'e> IcdRewriter<'e> {
   /// to the sandbox. A malformed driver location that can't even be reduced to a
   /// name is an error, since a manifest that names a captured driver but can't be
   /// honoured shouldn't pass silently.
-  fn rewrite_one(&self, path_file_icd_host: &Path, captured: &HashSet<String>) -> Result<Option<Value>> {
+  fn rewrite_one(&self, path_file_icd_host: &Path, captured: &CapturePool) -> Result<Option<Value>> {
     let bytes_json = fs::read(path_file_icd_host).with_context(|| format!("read {}", path_file_icd_host.display()))?;
     let mut json: Value =
       serde_json::from_slice(&bytes_json).with_context(|| format!("parse JSON {}", path_file_icd_host.display()))?;
