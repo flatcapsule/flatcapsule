@@ -2,8 +2,8 @@
 //! context from a few validated values and either hands a real capture to the
 //! resolver or sends a read-only inspection to the diagnostics. The walking,
 //! comparing, capturing, and rendering live elsewhere; this layer only picks
-//! among them, supplies their inputs, and names the scope the reported lines hang
-//! under.
+//! among them, supplies their inputs, and prints to stderr what the run is
+//! doing.
 
 use anyhow::Result;
 
@@ -31,12 +31,16 @@ impl Cmd {
 
 impl GenerateArgs {
   /// Runs a capture: validates the paths into the run context (a bad rootfs,
-  /// host, or prefix is refused here, not midway through a walk) and hands off to
-  /// the resolver. Returns the resolver's result.
+  /// host, or prefix is refused here, not midway through a walk), reduces the
+  /// `--kind` choices to a definite set, prints the chosen stacks to stderr, and
+  /// hands off to the resolver. Returns the resolver's result.
   pub fn run(self) -> Result<()> {
     let env = env::Env::from_paths(&self.rootfs, &self.host, &self.host_prefix.to_string_lossy(), &self.out)?;
 
-    resolver::Resolver::new(&env, &self.arches)?.run()
+    let kinds = self.kinds_resolve()?;
+    eprintln!("flatcapsule: kinds: {}", kinds.label());
+
+    resolver::Resolver::new(&env, kinds, &self.arches)?.run()
   }
 }
 

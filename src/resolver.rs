@@ -1,8 +1,8 @@
-//! Runs one capture in order: capture host libraries for each architecture, then
-//! reissue the host's Vulkan driver manifests, then write the manifest. This
-//! module only sequences the steps and collects their outputs into the manifest;
-//! the actual work — comparing libraries, reissuing a driver manifest — lives in
-//! the subsystems it calls.
+//! Runs one capture in order: capture host libraries for each architecture,
+//! then (when requested) reissue the host's Vulkan driver manifests, then write
+//! the manifest. This module only sequences the steps and collects their
+//! outputs into the manifest; the actual work — comparing libraries, reissuing
+//! a driver manifest — lives in the subsystems it calls.
 
 use anyhow::{Context, Result};
 
@@ -11,15 +11,20 @@ use crate::env::Env;
 use crate::icd;
 use crate::manifest::Manifest;
 use crate::outcome::CapturePool;
-use crate::seeds::{GPU_NVIDIA_PUBLIC, GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA};
+use crate::seeds::{Kind, KindSet};
 
-/// State for one capture run: the run context, the architectures and seed
-/// libraries to start from, and the results collected from each step.
+/// State for one capture run: the run context, which stacks to capture, the
+/// architectures and seed libraries to start from, and the results collected
+/// from each step.
 pub struct Resolver<'e> {
   /// Run context (host path, rootfs path, output dir); read-only, shared by
   /// every step.
   env: &'e Env,
-  /// Libraries each per-architecture dependency walk starts from.
+  /// Which stacks to capture: GPU, audio, or both.
+  kinds: KindSet,
+  /// Libraries each per-architecture dependency walk starts from. When both
+  /// GPU and audio are requested the two lists are merged, so one walk covers
+  /// both rather than retracing shared dependencies.
   seeds: Vec<&'static str>,
   /// Architectures to capture for, either given by the user or detected from
   /// the bundled rootfs.
@@ -33,12 +38,12 @@ pub struct Resolver<'e> {
 }
 
 impl<'e> Resolver<'e> {
-  /// Builds a `Resolver`, gathering the seed libraries every walk starts from and
+  /// Builds a `Resolver`, computing the seed libraries from `kinds` and
   /// resolving the architectures: the explicit list when given, otherwise those
   /// the bundled rootfs can run. Errors here (unknown architecture, or a rootfs
   /// that can run none) so the run fails before any capture work begins.
-  pub fn new(env: &'e Env, arches_explicit: &[String]) -> Result<Self> {
-    let seeds: Vec<&'static str> = [GPU_VENDOR_NEUTRAL, VULKAN_ICDS_MESA, GPU_NVIDIA_PUBLIC].concat();
+  pub fn new(env: &'e Env, kinds: KindSet, arches_explicit: &[String]) -> Result<Self> {
+    let seeds = kinds.seeds();
     let arches: Vec<&'static Arch> = if arches_explicit.is_empty() {
       Arch::detect_in(&env.path_dir_rootfs)?
     } else {
@@ -46,6 +51,7 @@ impl<'e> Resolver<'e> {
     };
     Ok(Self {
       env,
+      kinds,
       seeds,
       arches,
       captured: CapturePool::new(),
@@ -55,20 +61,25 @@ impl<'e> Resolver<'e> {
 
   /// Runs the whole capture: capture host libraries for every architecture first
   /// (the later steps need to know what was taken), then reissue the Vulkan
-  /// driver manifests, then write the manifest. Any step's error aborts the run,
-  /// so no manifest is written for a partial capture.
+  /// driver manifests when that kind was requested, then write the manifest. Any
+  /// step's error aborts the run, so no manifest is written for a partial
+  /// capture.
   pub fn run(&mut self) -> Result<()> {
     self.capture_closure()?;
-    self.rewrite_icds()?;
+    if self.kinds.wants(Kind::Gpu) {
+      self.rewrite_icds()?;
+    }
     self.write_manifest()?;
     Ok(())
   }
 
-  /// Captures the shared library closure. Each per-architecture pass gets an
-  /// `Env` narrowed to one architecture, runs the pipeline against it, and folds
-  /// the result into `captured`: the per-architecture manifest entry plus the set
-  /// of libraries taken (which the driver manifest reissue reads later). Each
-  /// architecture's tally is printed to stderr.
+  /// Captures the shared library closure — the merged GPU+audio dependency walk
+  /// that both kinds draw from, which is why this runs for every request, not
+  /// just GPU ones. Each per-architecture pass gets an `Env` narrowed to one
+  /// architecture, runs the pipeline against it, and folds the result into
+  /// `captured`: the per-architecture manifest entry plus the set of libraries
+  /// taken (which the driver manifest reissue reads later). Each architecture's
+  /// tally is printed to stderr.
   fn capture_closure(&mut self) -> Result<()> {
     eprintln!("flatcapsule: arches: {}", self.arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
 

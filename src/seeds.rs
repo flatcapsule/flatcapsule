@@ -1,19 +1,12 @@
-//! The seed libraries the dependency walk starts from, and the parts list the
-//! audio diagnostic checks a host against.
+//! The seed libraries each architecture's dependency walk starts from.
 //!
 //! A walk can only follow references something already records, but the
-//! libraries that matter most for the GPU stack are loaded at runtime by name — a
-//! Vulkan driver, a vendor implementation named in a manifest — and appear in no
-//! static dependency record. The lists below name those starting points: they are
-//! vendor-neutral where the host's vendor library is pulled in transitively, and
-//! explicit wherever the host loads a library by bare name.
-//!
-//! Asking whether a host could supply an audio stack is a different question, and
-//! it too needs something definite to ask about, so the parts list a finished
-//! audio capsule depends on lives here alongside them. Several of those names
-//! carry a release suffix that shifts between distributions, so its entries are
-//! the stable part of a name rather than an exact filename, and a host is checked
-//! by prefix.
+//! libraries that matter most for GPU and audio are loaded at runtime by name —
+//! a Vulkan driver, an ALSA bridge, a PipeWire plugin — and appear in no static
+//! dependency record. This module lists those starting points, grouped by stack
+//! (GPU and audio kept apart so asking for one doesn't drag in the other). The
+//! lists are vendor-neutral where the host's vendor library is pulled in
+//! transitively, and explicit wherever the host loads a library by bare name.
 
 /// The vendor-neutral GPU entry points an application links against by
 /// convention: the public OpenGL, EGL, Vulkan-loader, video-acceleration, and
@@ -113,6 +106,41 @@ pub const GPU_NVIDIA_PUBLIC: &[&str] = &[
   "libvdpau_nvidia.so.1",
 ];
 
+/// The audio client libraries an application links against — the PulseAudio,
+/// ALSA, PipeWire, and JACK APIs — through which it reaches whatever sound
+/// server the host session runs. Their host copy must be present so the client
+/// uses the live server rather than a bundled stack talking to a socket that may
+/// not exist. The plugins and bridges these clients load themselves are seeded
+/// separately, since no reference to them survives for the walk.
+pub const AUDIO_CLIENT_LIBS: &[&str] = &[
+  "libpulse.so.0",
+  "libpulse-simple.so.0",
+  "libpulse-mainloop-glib.so.0",
+  "libasound.so.2",
+  "libpipewire-0.3.so.0",
+  "libjack.so.0",
+];
+
+/// PipeWire's own SPA support plugins — the system, CPU, logging, loop, and
+/// D-Bus helpers it loads by name as soon as the client library starts. They're
+/// internal scaffolding no application names, so they leave no reference for the
+/// walk; capturing only the client library would yield a PipeWire that fails to
+/// start. Seeding them keeps the captured PipeWire able to come up.
+pub const SPA_SUPPORT_PLUGINS: &[&str] = &["libspa-support.so", "libspa-dbus.so", "libspa-journal.so"];
+
+/// The ALSA plugins that forward playback and control calls to PipeWire or
+/// PulseAudio, for software that speaks only ALSA on a host where a sound server
+/// owns the hardware. ALSA loads these by name from configuration when a stream
+/// opens, so they're invisible to a reference-following walk and must be named
+/// outright, or the captured ALSA would route nowhere.
+pub const ALSA_BRIDGE_PLUGINS: &[&str] = &[
+  "libasound_module_pcm_pipewire.so",
+  "libasound_module_ctl_pipewire.so",
+  "libasound_module_pcm_pulse.so",
+  "libasound_module_ctl_pulse.so",
+  "libasound_module_conf_pulse.so",
+];
+
 /// The full list of library identities a finished audio capsule depends on,
 /// read only by the read-only audio diagnostic to report each as present or
 /// missing on a host. Unlike the seed lists above, it is not a walk starting
@@ -146,3 +174,196 @@ pub const AUDIO_BOM: &[&str] = &[
   "libdbus-1.so",
   "libsystemd.so",
 ];
+
+/// One userspace stack a capture can ask for, named by purpose rather than by
+/// the library names it implies. Keeping GPU and audio as distinct kinds lets a
+/// run pull only the libraries it needs, while a combined request is just the
+/// pair of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+  /// The GPU stack: rendering, compute, video, and DRM libraries, whether the
+  /// host runs Mesa or NVIDIA.
+  Gpu,
+  /// The audio stack: the sound-server client libraries plus the ALSA bridges
+  /// and PipeWire support plugins they load themselves.
+  Audio,
+}
+
+impl Kind {
+  /// The seed libraries for this stack — the host library names that start its
+  /// walk. GPU gathers the vendor-neutral surface plus the Mesa and NVIDIA
+  /// pieces the walk can't reach by reference; audio gathers the client
+  /// libraries plus their bridges and support plugins. The single place a stack
+  /// is translated into where its walk starts.
+  pub fn seeds(self) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    match self {
+      Kind::Gpu => {
+        out.extend_from_slice(GPU_VENDOR_NEUTRAL);
+        out.extend_from_slice(VULKAN_ICDS_MESA);
+        out.extend_from_slice(GPU_NVIDIA_PUBLIC);
+      }
+      Kind::Audio => {
+        out.extend_from_slice(AUDIO_CLIENT_LIBS);
+        out.extend_from_slice(SPA_SUPPORT_PLUGINS);
+        out.extend_from_slice(ALSA_BRIDGE_PLUGINS);
+      }
+    }
+    out
+  }
+
+  /// Merges several stacks' seed lists into one, each library named at most
+  /// once, keeping first-seen order. Lets a multi-stack run cover every closure
+  /// with one walk instead of repeating work where the stacks overlap.
+  pub fn union(kinds: &[Kind]) -> Vec<&'static str> {
+    use std::collections::HashSet;
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut out: Vec<&'static str> = Vec::new();
+    for kind in kinds {
+      for soname in kind.seeds() {
+        if seen.insert(soname) {
+          out.push(soname);
+        }
+      }
+    }
+    out
+  }
+
+  /// The short name for this stack, accepted on the command line and echoed on
+  /// the progress line. Kept here so every place that names a stack spells it
+  /// the same way.
+  pub fn label(self) -> &'static str {
+    match self {
+      Kind::Gpu => "gpu",
+      Kind::Audio => "audio",
+    }
+  }
+}
+
+/// The stacks one run captures: an ordered, deduplicated, never-empty set. A
+/// request arrives as a loose, possibly-repeated list; this is that request
+/// reduced to a value the rest of the run can trust — empty means everything, by
+/// construction, so nothing downstream has to check whether any stack was
+/// selected. The fixed GPU-before-audio order fixes both the merged seed order
+/// and the spelling of the combined label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindSet(Vec<Kind>);
+
+impl KindSet {
+  /// Every stack — what an unspecified request, or an explicit `all`, means.
+  pub fn all() -> KindSet {
+    KindSet(vec![Kind::Gpu, Kind::Audio])
+  }
+
+  /// Reduces a loose list to the definite set: each stack at most once, in the
+  /// fixed order, with an empty list meaning every stack — so an empty set is
+  /// unrepresentable rather than merely forbidden.
+  pub fn of(kinds: &[Kind]) -> KindSet {
+    if kinds.is_empty() {
+      return KindSet::all();
+    }
+    let mut out: Vec<Kind> = Vec::new();
+    for kind in [Kind::Gpu, Kind::Audio] {
+      if kinds.contains(&kind) {
+        out.push(kind);
+      }
+    }
+    KindSet(out)
+  }
+
+  /// Whether this stack was asked for — checked before running a stack's own
+  /// finishing step.
+  pub fn wants(&self, kind: Kind) -> bool {
+    self.0.contains(&kind)
+  }
+
+  /// The merged seed list for everything this set covers: the libraries every
+  /// per-architecture walk starts from, each named at most once even where the
+  /// stacks overlap.
+  pub fn seeds(&self) -> Vec<&'static str> {
+    Kind::union(&self.0)
+  }
+
+  /// The one-line spelling of the set: each stack's short name joined in the
+  /// fixed order.
+  pub fn label(&self) -> String {
+    self.0.iter().map(|kind| kind.label()).collect::<Vec<_>>().join("+")
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn audio_all_contains_pulse_and_alsa_clients() {
+    let seeds = Kind::Audio.seeds();
+    assert!(seeds.contains(&"libpulse.so.0"), "audio_all missing libpulse.so.0");
+    assert!(seeds.contains(&"libasound.so.2"), "audio_all missing libasound.so.2");
+    assert!(seeds.contains(&"libpipewire-0.3.so.0"), "audio_all missing libpipewire-0.3.so.0");
+  }
+
+  #[test]
+  fn audio_all_contains_alsa_bridge_plugins() {
+    let seeds = Kind::Audio.seeds();
+    assert!(seeds.contains(&"libasound_module_pcm_pipewire.so"), "audio_all missing the PipeWire ALSA bridge plugin");
+    assert!(seeds.contains(&"libasound_module_pcm_pulse.so"), "audio_all missing the PulseAudio ALSA bridge plugin");
+  }
+
+  #[test]
+  fn audio_all_contains_spa_support_plugins() {
+    let seeds = Kind::Audio.seeds();
+    assert!(
+      seeds.contains(&"libspa-support.so"),
+      "audio_all missing libspa-support.so — libpipewire fails pw_init without it"
+    );
+  }
+
+  #[test]
+  fn kinds_union_is_dedup_preserving() {
+    let union = Kind::union(&[Kind::Gpu, Kind::Audio]);
+    let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
+    for soname in &union {
+      assert!(seen.insert(*soname), "kinds_union returned duplicate soname: {}", soname);
+    }
+  }
+
+  #[test]
+  fn kinds_union_covers_both_kinds() {
+    let union = Kind::union(&[Kind::Gpu, Kind::Audio]);
+    assert!(union.contains(&"libGL.so.1"), "kinds_union missing GPU seed");
+    assert!(union.contains(&"libpulse.so.0"), "kinds_union missing audio seed");
+  }
+
+  #[test]
+  fn kindset_empty_means_everything() {
+    // Emptiness is unrepresentable: naming nothing is every stack.
+    assert_eq!(KindSet::of(&[]), KindSet::all());
+    assert!(KindSet::of(&[]).wants(Kind::Gpu));
+    assert!(KindSet::of(&[]).wants(Kind::Audio));
+  }
+
+  #[test]
+  fn kindset_order_and_dedup_are_fixed() {
+    // The GPU-before-audio order holds no matter how the request was
+    // spelled, and a repeated choice collapses — both the seed list
+    // and the label depend on it.
+    assert_eq!(KindSet::of(&[Kind::Audio, Kind::Gpu]), KindSet::all());
+    assert_eq!(KindSet::of(&[Kind::Gpu, Kind::Gpu]), KindSet::of(&[Kind::Gpu]));
+    assert_eq!(KindSet::of(&[Kind::Audio, Kind::Gpu]).seeds(), Kind::union(&[Kind::Gpu, Kind::Audio]));
+  }
+
+  #[test]
+  fn kindset_labels_spell_the_progress_line() {
+    assert_eq!(KindSet::of(&[Kind::Gpu]).label(), "gpu");
+    assert_eq!(KindSet::of(&[Kind::Audio]).label(), "audio");
+    assert_eq!(KindSet::all().label(), "gpu+audio");
+  }
+
+  #[test]
+  fn kindset_wants_narrow_sets() {
+    let gpu_only = KindSet::of(&[Kind::Gpu]);
+    assert!(gpu_only.wants(Kind::Gpu));
+    assert!(!gpu_only.wants(Kind::Audio));
+  }
+}
