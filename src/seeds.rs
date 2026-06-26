@@ -173,6 +173,7 @@ pub const AUDIO_BOM: &[&str] = &[
   "libasyncns.so",
   "libdbus-1.so",
   "libsystemd.so",
+  "libcap.so",
 ];
 
 /// One userspace stack a capture can ask for, named by purpose rather than by
