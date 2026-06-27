@@ -18,7 +18,9 @@ use serde::Serialize;
 /// The whole-run summary of a capture: the one document the consumer reads to
 /// learn what host driver userspace to bind into the sandbox and where.
 /// Assembled at the end of a run by folding every step's results into one
-/// serialisable shape.
+/// serialisable shape. The audio record is absent unless audio capture ran, so
+/// the document stays honest about which stacks a run touched: absence means
+/// "this stack wasn't captured", never "captured but empty".
 #[derive(Debug, Serialize)]
 pub struct Manifest {
   /// The wiring for every architecture the run captured, in capture order.
@@ -33,6 +35,18 @@ pub struct Manifest {
   /// which case the bundled rootfs's own manifests are the right ones and stand
   /// as they are.
   pub path_dir_vulkan_icd: String,
+  /// The subdirectory, relative to each architecture's captured-library
+  /// directory, the ALSA bridge plugins were gathered into so the ALSA loader
+  /// finds them. Present only when audio capture ran and at least one such plugin
+  /// was taken from the host.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub path_dir_alsa_plugin: Option<String>,
+  /// The subdirectory, relative to each architecture's captured-library
+  /// directory, the captured PipeWire SPA support plugins were gathered into so
+  /// the SPA loader finds them. Present only when audio capture ran and at least
+  /// one such plugin was taken from the host.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub path_dir_spa_plugin: Option<String>,
 }
 
 impl Manifest {
@@ -90,4 +104,13 @@ pub struct EntryManifest {
   /// bind can't be planted on a path whose parent is itself a symlink — only the
   /// resolved real-file location is a valid mount point.
   pub path_file_pt_interp_canonical: Option<String>,
+  /// The sandbox locations to bind the captured SPA plugin tree at, most-preferred
+  /// first. Per architecture, bound at every alias rather than steered by an
+  /// environment variable, since a single-valued variable can't serve binaries of
+  /// two widths at once.
+  pub paths_dir_spa_plugin_aliases: Vec<String>,
+  /// The sandbox locations to bind the captured ALSA bridge plugin tree at,
+  /// most-preferred first. Bound at every alias for the same multiarch reason as
+  /// the SPA aliases.
+  pub paths_dir_alsa_plugin_aliases: Vec<String>,
 }

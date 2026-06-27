@@ -1,8 +1,9 @@
 //! Runs one capture in order: capture host libraries for each architecture,
-//! then (when requested) reissue the host's Vulkan driver manifests, then write
-//! the manifest. This module only sequences the steps and collects their
-//! outputs into the manifest; the actual work — comparing libraries, reissuing
-//! a driver manifest — lives in the subsystems it calls.
+//! then (when requested) reissue the host's Vulkan driver manifests and arrange
+//! the captured audio stack, then write the manifest. This module only sequences
+//! the steps and collects their outputs into the manifest; the actual work —
+//! comparing libraries, reissuing a driver manifest, relocating a plugin — lives
+//! in the subsystems it calls.
 
 use anyhow::{Context, Result};
 
@@ -10,7 +11,7 @@ use crate::arch::Arch;
 use crate::env::Env;
 use crate::icd;
 use crate::manifest::Manifest;
-use crate::outcome::CapturePool;
+use crate::outcome::{AudioOutcome, CapturePool};
 use crate::seeds::{Kind, KindSet};
 
 /// State for one capture run: the run context, which stacks to capture, the
@@ -35,6 +36,8 @@ pub struct Resolver<'e> {
   /// Where, relative to the output root, the reissued Vulkan driver manifests
   /// were written, folded in when that step completes.
   path_dir_vulkan_icd: String,
+  /// What the audio pass produced. None when audio was not captured.
+  audio_outcome: Option<AudioOutcome>,
 }
 
 impl<'e> Resolver<'e> {
@@ -56,18 +59,22 @@ impl<'e> Resolver<'e> {
       arches,
       captured: CapturePool::new(),
       path_dir_vulkan_icd: String::new(),
+      audio_outcome: None,
     })
   }
 
   /// Runs the whole capture: capture host libraries for every architecture first
   /// (the later steps need to know what was taken), then reissue the Vulkan
-  /// driver manifests when that kind was requested, then write the manifest. Any
-  /// step's error aborts the run, so no manifest is written for a partial
-  /// capture.
+  /// driver manifests and arrange the audio stack when those kinds were
+  /// requested, then write the manifest. Any step's error aborts the run, so no
+  /// manifest is written for a partial capture.
   pub fn run(&mut self) -> Result<()> {
     self.capture_closure()?;
     if self.kinds.wants(Kind::Gpu) {
       self.rewrite_icds()?;
+    }
+    if self.kinds.wants(Kind::Audio) {
+      self.capture_audio()?;
     }
     self.write_manifest()?;
     Ok(())
@@ -109,13 +116,28 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
+  /// Arranges the captured audio stack: moves the plugin families out of the flat
+  /// captured-library directory into the subdirectories their loaders search.
+  /// Runs after every architecture is captured, because a plugin is placed only
+  /// if it was taken. See `audio` for the arrangement itself.
+  fn capture_audio(&mut self) -> Result<()> {
+    let outcome = crate::audio::Pipeline::new(self.env)
+      .run(&self.captured)
+      .context("audio pipeline")?;
+    self.audio_outcome = Some(outcome);
+    Ok(())
+  }
+
   /// Assembles the manifest from everything collected and writes it under the
   /// output dir. This is the producer side of the manifest contract: it states
   /// what was captured and every mount it requires, not how a mount is performed.
   fn write_manifest(&self) -> Result<()> {
+    let audio = self.audio_outcome.as_ref();
     let top = Manifest {
       archs: self.captured.archs.clone(),
       path_dir_vulkan_icd: self.path_dir_vulkan_icd.clone(),
+      path_dir_alsa_plugin: audio.and_then(|a| a.path_dir_alsa_plugin.clone()),
+      path_dir_spa_plugin: audio.and_then(|a| a.path_dir_spa_plugin.clone()),
     };
     top.write(&self.env.path_dir_out)?;
     eprintln!("flatcapsule: wrote manifest to {}", self.env.path_dir_out.join("manifest.json").display());

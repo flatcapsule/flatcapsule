@@ -2,7 +2,8 @@
 //!
 //! Each stage tells the next exactly what it found, as named records rather than
 //! loose tuples: what one architecture's classification produced, the loader
-//! override its pass settled on, and what its whole GPU pass came to — so the
+//! override its pass settled on, what its whole GPU pass came to, and what the
+//! audio post-pass left behind — so the
 //! resolver can fold each into the manifest without re-deriving it. The records
 //! carry no behaviour, with one exception: the cross-architecture pool keeps its
 //! own bookkeeping, since the pooling rule is the record's invariant, not any
@@ -121,4 +122,21 @@ impl CapturePool {
   pub fn contains(&self, soname: &str) -> bool {
     self.sonames.contains(soname)
   }
+}
+
+/// What the audio post-pass left in the output tree, for the resolver to fold
+/// into the manifest. Each location is stated once for the whole run rather than
+/// per architecture: a family's subdirectory is the same name beneath every
+/// architecture's captured-library directory, and the sandbox destinations that
+/// name must appear at are per-architecture facts already carried on each
+/// architecture's own manifest entry.
+pub struct AudioOutcome {
+  /// The subdirectory the captured ALSA bridge plugins were gathered into,
+  /// relative to each architecture's captured-library directory. Absent when no
+  /// such plugin was taken for any architecture, so there is nothing to bind.
+  pub path_dir_alsa_plugin: Option<String>,
+  /// The subdirectory the captured PipeWire SPA support plugins were gathered
+  /// into, relative to each architecture's captured-library directory. Absent for
+  /// the same reason as the ALSA one.
+  pub path_dir_spa_plugin: Option<String>,
 }

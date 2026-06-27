@@ -57,6 +57,22 @@ pub struct Arch {
   /// plugins live below the flat library directory rather than in it. Used by the
   /// dependency walk and the availability diagnostics.
   pub search_dirs: &'static [&'static str],
+  /// Sandbox-side directories where the captured PipeWire SPA plugins for this
+  /// architecture must appear. PipeWire's support library has its plugin
+  /// directory compiled in at build time, and distributions chose different
+  /// ones; it can't be redirected per process, and a single env override would
+  /// force one path onto both 64- and 32-bit processes. So the plugins are made
+  /// present at every location a host build might expect, listed here for the
+  /// consumer to bind. The 32-bit entry omits the flat shared path, which on a
+  /// mixed machine belongs to the native architecture.
+  pub spa_plugin_dirs_aliases: &'static [&'static str],
+  /// Sandbox-side directories where the captured ALSA bridge plugins for this
+  /// architecture must appear, for the same reason as the SPA aliases. ALSA's
+  /// client library also finds its plugins at a build-time path that varies by
+  /// distribution and can't be overridden per process without breaking mixed
+  /// 32/64-bit runs, so the plugins are made present at every location, listed
+  /// here. The 32-bit entry omits the flat shared path, same as the SPA list.
+  pub alsa_plugin_dirs_aliases: &'static [&'static str],
 }
 
 /// Every architecture flatcapsule supports, one fixed entry each. The closed set
@@ -94,6 +110,16 @@ pub const ALL: &[Arch] = &[
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
     ],
+    spa_plugin_dirs_aliases: &[
+      "/usr/lib/x86_64-linux-gnu/spa-0.2",
+      "/usr/lib/spa-0.2",
+      "/usr/lib64/spa-0.2",
+    ],
+    alsa_plugin_dirs_aliases: &[
+      "/usr/lib/x86_64-linux-gnu/alsa-lib",
+      "/usr/lib/alsa-lib",
+      "/usr/lib64/alsa-lib",
+    ],
   },
   Arch {
     tuple: "i386-linux-gnu",
@@ -123,6 +149,8 @@ pub const ALL: &[Arch] = &[
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
     ],
+    spa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/spa-0.2", "/usr/lib32/spa-0.2"],
+    alsa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/alsa-lib", "/usr/lib32/alsa-lib"],
   },
   Arch {
     tuple: "aarch64-linux-gnu",
@@ -145,6 +173,16 @@ pub const ALL: &[Arch] = &[
       "usr/lib/pipewire-0.3/jack",
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
+    ],
+    spa_plugin_dirs_aliases: &[
+      "/usr/lib/aarch64-linux-gnu/spa-0.2",
+      "/usr/lib/spa-0.2",
+      "/usr/lib64/spa-0.2",
+    ],
+    alsa_plugin_dirs_aliases: &[
+      "/usr/lib/aarch64-linux-gnu/alsa-lib",
+      "/usr/lib/alsa-lib",
+      "/usr/lib64/alsa-lib",
     ],
   },
   Arch {
@@ -169,6 +207,8 @@ pub const ALL: &[Arch] = &[
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
     ],
+    spa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/spa-0.2", "/usr/lib/spa-0.2"],
+    alsa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/alsa-lib", "/usr/lib/alsa-lib"],
   },
 ];
 
