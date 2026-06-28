@@ -1,9 +1,9 @@
 //! Runs one capture in order: capture host libraries for each architecture,
-//! then (when requested) reissue the host's Vulkan driver manifests and arrange
-//! the captured audio stack, then write the manifest. This module only sequences
-//! the steps and collects their outputs into the manifest; the actual work —
-//! comparing libraries, reissuing a driver manifest, relocating a plugin — lives
-//! in the subsystems it calls.
+//! then (when requested) rewrite the Vulkan ICDs and capture the audio stack,
+//! then write the manifest. This module only sequences the steps and collects
+//! their outputs into the manifest; the actual work — comparing libraries,
+//! rewriting an ICD, detecting the sound server — lives in the subsystems it
+//! calls.
 
 use anyhow::{Context, Result};
 
@@ -63,11 +63,11 @@ impl<'e> Resolver<'e> {
     })
   }
 
-  /// Runs the whole capture: capture host libraries for every architecture first
-  /// (the later steps need to know what was taken), then reissue the Vulkan
-  /// driver manifests and arrange the audio stack when those kinds were
-  /// requested, then write the manifest. Any step's error aborts the run, so no
-  /// manifest is written for a partial capture.
+  /// Runs the whole capture: capture host libraries for every architecture
+  /// first (the later steps need to know what was taken), then rewrite the
+  /// Vulkan ICDs and capture audio when those kinds were requested, then write
+  /// the manifest. Any step's error aborts the run, so no manifest is written
+  /// for a partial capture.
   pub fn run(&mut self) -> Result<()> {
     self.capture_closure()?;
     if self.kinds.wants(Kind::Gpu) {
@@ -80,13 +80,13 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
-  /// Captures the shared library closure — the merged GPU+audio dependency walk
-  /// that both kinds draw from, which is why this runs for every request, not
-  /// just GPU ones. Each per-architecture pass gets an `Env` narrowed to one
-  /// architecture, runs the pipeline against it, and folds the result into
+  /// Captures the shared library closure — the merged GPU+audio dependency
+  /// walk that both kinds draw from, which is why this runs for every request,
+  /// not just GPU ones. Each per-architecture pass gets an `Env` narrowed to
+  /// one architecture, runs the pipeline against it, and folds the result into
   /// `captured`: the per-architecture manifest entry plus the set of libraries
-  /// taken (which the driver manifest reissue reads later). Each architecture's
-  /// tally is printed to stderr.
+  /// taken (which the ICD rewrite and audio pass read later). Each
+  /// architecture's tally is printed to stderr.
   fn capture_closure(&mut self) -> Result<()> {
     eprintln!("flatcapsule: arches: {}", self.arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
 
@@ -104,40 +104,46 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
-  /// Reissues the host's Vulkan driver manifests for the captured drivers and
-  /// records where they were written. Runs after every architecture is captured
-  /// because it acts on the full set of taken libraries. See `icd` for the
-  /// reissue itself.
+  /// Rewrites the host's Vulkan ICD manifests for the captured drivers and
+  /// records where they were written. Runs after every architecture is
+  /// captured because it acts on the full set of taken libraries. See `icd`
+  /// for the rewrite itself.
   fn rewrite_icds(&mut self) -> Result<()> {
     self.path_dir_vulkan_icd = icd::IcdRewriter::new(self.env)
       .run(&self.captured)
-      .context("reissuing Vulkan driver manifests")?
+      .context("ICD rewrite")?
       .unwrap_or_default();
     Ok(())
   }
 
-  /// Arranges the captured audio stack: moves the plugin families out of the flat
-  /// captured-library directory into the subdirectories their loaders search.
-  /// Runs after every architecture is captured, because a plugin is placed only
-  /// if it was taken. See `audio` for the arrangement itself.
+  /// Captures the audio stack: relocates the bridge plugins and points ALSA at
+  /// the host's sound server. Capturing the client libraries alone is not
+  /// enough — those extra pieces are what let an unmodified client reach the
+  /// host's audio. Stores the result (including the detected sound server) in
+  /// `audio_outcome`. See `audio` for the steps.
   fn capture_audio(&mut self) -> Result<()> {
     let outcome = crate::audio::Pipeline::new(self.env)
       .run(&self.captured)
       .context("audio pipeline")?;
+    eprintln!("flatcapsule: audio: detected server = {:?}", outcome.audio_server);
     self.audio_outcome = Some(outcome);
     Ok(())
   }
 
-  /// Assembles the manifest from everything collected and writes it under the
-  /// output dir. This is the producer side of the manifest contract: it states
-  /// what was captured and every mount it requires, not how a mount is performed.
+  /// Assembles the manifest from everything collected — per-architecture
+  /// entries, the ICD directory, and the audio locations and detected server —
+  /// and writes it under the output dir. Audio fields are set only when audio
+  /// was captured. This is the producer side of the manifest contract: it
+  /// records what was captured and where, not how to bind it.
   fn write_manifest(&self) -> Result<()> {
     let audio = self.audio_outcome.as_ref();
     let top = Manifest {
       archs: self.captured.archs.clone(),
       path_dir_vulkan_icd: self.path_dir_vulkan_icd.clone(),
+      path_file_alsa_config: audio.and_then(|a| a.path_file_alsa_config.clone()),
       path_dir_alsa_plugin: audio.and_then(|a| a.path_dir_alsa_plugin.clone()),
       path_dir_spa_plugin: audio.and_then(|a| a.path_dir_spa_plugin.clone()),
+      audio_server: audio.map(|a| a.audio_server),
     };
     top.write(&self.env.path_dir_out)?;
     eprintln!("flatcapsule: wrote manifest to {}", self.env.path_dir_out.join("manifest.json").display());

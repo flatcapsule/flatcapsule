@@ -1,17 +1,16 @@
 //! The structured records the capture's stages hand to each other.
 //!
 //! Each stage tells the next exactly what it found, as named records rather than
-//! loose tuples: what one architecture's classification produced, the loader
-//! override its pass settled on, what its whole GPU pass came to, and what the
-//! audio post-pass left behind — so the
-//! resolver can fold each into the manifest without re-deriving it. The records
-//! carry no behaviour, with one exception: the cross-architecture pool keeps its
-//! own bookkeeping, since the pooling rule is the record's invariant, not any
+//! loose tuples: what one architecture's classification produced, what its whole
+//! GPU pass came to, and what the audio post-pass left behind — so the resolver
+//! can fold each into the manifest without re-deriving it. The records carry no
+//! behaviour, with one exception: the cross-architecture pool keeps its own
+//! bookkeeping, since the pooling rule is the record's invariant, not any
 //! stage's.
 
 use std::collections::HashSet;
 
-use crate::manifest::EntryManifest;
+use crate::manifest::{AudioServer, EntryManifest};
 
 /// The result of comparing one architecture's libraries against the bundled
 /// rootfs: which host libraries were taken in the rootfs's place, and the one
@@ -20,15 +19,14 @@ use crate::manifest::EntryManifest;
 ///
 /// The GPU step reads the C-library answer to know whether the host program
 /// loader must travel as a matched pair with it, and the resolver folds the taken
-/// libraries into the cross-architecture set that steers the Vulkan driver
-/// manifest reissue. Holding both in one record keeps the decision and its
-/// consequence together, so a step can't act on the libraries while overlooking
-/// the loader obligation they imply.
+/// libraries into the cross-architecture set that steers ICD rewriting. Holding
+/// both in one record keeps the decision and its consequence together, so a step
+/// can't act on the libraries while overlooking the loader obligation they imply.
 pub struct CaptureOutcome {
   /// Every library taken from the host in this architecture's pass, under the
   /// loader-visible name its symlink was emitted with. Those names are the key
   /// the rest of the run uses — the set folded across architectures to decide
-  /// which Vulkan driver manifests still point at the host.
+  /// which Vulkan loaders and audio plugins still point at the host.
   pub captured: Vec<String>,
   /// Whether the host's C library was the one taken. The pivot the whole glibc
   /// family turns on, and the trigger for overriding the program loader: when
@@ -60,8 +58,8 @@ pub struct LdLinuxPair {
 ///
 /// The resolver puts the entry into the manifest's per-architecture section, one
 /// per architecture. The taken-library list it doesn't pass on; it folds the
-/// names into the cross-architecture set that decides which Vulkan driver
-/// manifests to reissue once every architecture is walked.
+/// names into the cross-architecture set that decides which Vulkan loader
+/// manifests to rewrite once every architecture is walked.
 pub struct GpuOutcome {
   /// The completed bind metadata for this architecture, ready to drop into the
   /// manifest's per-architecture section unchanged — the tuple, its
@@ -69,24 +67,26 @@ pub struct GpuOutcome {
   pub entry: EntryManifest,
   /// What this architecture took from the host, under the loader-visible names
   /// its symlinks were emitted with. The resolver doesn't pass this on; it folds
-  /// the names into the cross-architecture set that later steers the Vulkan
-  /// driver manifest reissue.
+  /// the names into the cross-architecture set that later steers Vulkan
+  /// loader-manifest rewriting.
   pub libs_captured: Vec<String>,
 }
 
 /// Everything the per-architecture passes produced, pooled across the run: the
 /// finished per-architecture manifest entries in capture order, and the flat set
 /// of every host library name taken for any architecture. The resolver fills it
-/// one architecture at a time; the Vulkan driver manifest reissue asks which
-/// drivers were taken, and the manifest's per-architecture section is its entries
-/// verbatim. Pooling the names lets a library captured for one architecture be
-/// recognised when it appears for another.
+/// one architecture at a time; the ICD rewrite asks which drivers were taken, the
+/// audio post-walk reads both halves to relocate captured plugins, and the
+/// manifest's per-architecture section is its entries verbatim. Pooling the names
+/// lets a library captured for one architecture be recognised when it appears for
+/// another.
 pub struct CapturePool {
   /// One finished description per architecture, in capture order — the manifest's
   /// per-architecture entries, kept whole until the run writes them.
   pub archs: Vec<EntryManifest>,
   /// The loader-visible names of every library taken, flattened across
-  /// architectures. Membership marks a Vulkan driver manifest worth reissuing.
+  /// architectures. Membership marks an ICD manifest worth rewriting and a
+  /// captured plugin worth relocating.
   pub sonames: HashSet<String>,
 }
 
@@ -117,26 +117,40 @@ impl CapturePool {
     self.archs.push(outcome.entry);
   }
 
-  /// Whether any architecture took a library of this name — the question the
-  /// Vulkan driver manifest reissue keys on.
+  /// Whether any architecture took a library of this name — the question the ICD
+  /// rewrite and plugin relocation key on.
   pub fn contains(&self, soname: &str) -> bool {
     self.sonames.contains(soname)
   }
 }
 
-/// What the audio post-pass left in the output tree, for the resolver to fold
-/// into the manifest. Each location is stated once for the whole run rather than
-/// per architecture: a family's subdirectory is the same name beneath every
-/// architecture's captured-library directory, and the sandbox destinations that
-/// name must appear at are per-architecture facts already carried on each
-/// architecture's own manifest entry.
+/// What the audio post-pass left in the output tree, for the resolver to copy
+/// into the manifest. The audio work runs only after every architecture's
+/// libraries are settled, and most of it is conditional on the host: a redirect
+/// only when a sound server is running. So each location it might produce is
+/// reported present-or-absent, and absent means that artefact didn't apply on
+/// this host, not that anything failed.
+///
+/// Alongside the locations is the one piece of state the pass discovered: which
+/// sound server the host session runs. That chose the redirect and the plugins to
+/// move, and it's recorded so the consumer and the read-only inspection act on the
+/// same identity without probing the host again.
 pub struct AudioOutcome {
-  /// The subdirectory the captured ALSA bridge plugins were gathered into,
-  /// relative to each architecture's captured-library directory. Absent when no
-  /// such plugin was taken for any architecture, so there is nothing to bind.
+  /// Where, beneath the output root, the ALSA default-device redirect was written
+  /// so a bundled application's ALSA client reaches the running sound server.
+  /// Absent when no sound server is running and ALSA can talk to the kernel
+  /// directly.
+  pub path_file_alsa_config: Option<String>,
+  /// The subdirectory, relative to each architecture's captured-library
+  /// directory, the ALSA bridge plugins were moved into so the loader finds them.
+  /// Absent when no such plugin was taken from the host.
   pub path_dir_alsa_plugin: Option<String>,
-  /// The subdirectory the captured PipeWire SPA support plugins were gathered
-  /// into, relative to each architecture's captured-library directory. Absent for
-  /// the same reason as the ALSA one.
+  /// The subdirectory, relative to each architecture's captured-library
+  /// directory, PipeWire's support plugins were moved into so its loader finds
+  /// them. Absent when no such plugin was taken from the host.
   pub path_dir_spa_plugin: Option<String>,
+  /// The sound server found running in the host's session. The choice that drove
+  /// the redirect and plugin moves, kept so the consumer and the inspection
+  /// reports share one answer rather than each re-probing the host.
+  pub audio_server: AudioServer,
 }

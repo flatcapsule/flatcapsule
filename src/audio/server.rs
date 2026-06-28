@@ -3,50 +3,28 @@
 //! On Linux desktop, audio reaches one of a few sound servers — the modern one,
 //! the legacy one it replaced, or, when neither runs, the bare kernel interface.
 //! Which owns the session isn't static: it depends on what daemon is listening
-//! right now. Reporting on the host's audio side hinges on the answer, since each
-//! server wants a different client stack. What lives here is naming the three
-//! cases and finding which one is true, by looking for a sound server accepting
-//! connections in the session's runtime area.
+//! right now. Capturing the audio userspace correctly hinges on the answer, since
+//! each server wants a different client stack, plugins, and redirect. The enum
+//! itself is a manifest schema type; what lives here is only finding which case
+//! is true, by looking for a sound server accepting connections in the session's
+//! runtime area. The result is read at the start of audio capture (it governs the
+//! redirect template and what reaches the manifest) and again by the inspection
+//! report.
 
 use std::env;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-/// Which of the three audio worlds the host runs. A closed set because these
-/// three cases are exhaustive: the modern server, the legacy server it replaced,
-/// and the bare kernel interface when neither is present.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioServer {
-  /// The modern sound server is live, so its client stack is the one that
-  /// reaches the session's audio.
-  Pipewire,
-  /// The legacy sound server is live and the modern one isn't. Chosen only after
-  /// the modern server is ruled out, since the two can coexist and the modern one
-  /// is preferred.
-  Pulseaudio,
-  /// Neither sound server is reachable, so audio goes to the kernel directly —
-  /// there is no daemon to bridge to.
-  AlsaOnly,
-}
+use crate::manifest::AudioServer;
 
 impl AudioServer {
-  /// The stable, human-readable name of the sound server. The diagnostic report
-  /// shows this text and takes it from here, so every place naming a server
-  /// spells it the same way.
-  pub fn label(&self) -> &'static str {
-    match self {
-      Self::Pipewire => "pipewire",
-      Self::Pulseaudio => "pulseaudio",
-      Self::AlsaOnly => "alsa-only",
-    }
-  }
-
-  /// Detects which sound server the current session talks to. The session
-  /// advertises where its per-user sockets live; when that's missing, the
-  /// conventional per-user location from the caller's UID stands in, so detection
-  /// still has somewhere to look on a bare login. Never fails — every host is one
-  /// of the three cases, worst case the fallback to the kernel. The inspection
-  /// report asks it to tell the user.
+  /// Detects which sound server the current session talks to, the question every
+  /// later audio decision depends on. The session advertises where its per-user
+  /// sockets live; when that's missing, the conventional per-user location from
+  /// the caller's UID stands in, so detection still has somewhere to look on a
+  /// bare login. Never fails — every host is one of the three cases, worst case
+  /// the fallback to the kernel. The audio capture asks once at the outset so one
+  /// answer governs the run, and the inspection report asks it to tell the user.
   pub fn detect() -> AudioServer {
     let path_dir_runtime = env::var_os("XDG_RUNTIME_DIR")
       .map(PathBuf::from)

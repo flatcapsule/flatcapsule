@@ -2,15 +2,16 @@
 //! Names the sound server the live session runs and reports, per architecture,
 //! whether the audio client libraries are present — so a missing 32-bit stack on a
 //! 64-bit host shows up. Like the graphics half it only reads the host and
-//! reports. The per-architecture library result it folds in is the check shared
-//! with the graphics side, from the availability module.
+//! reports; it never compares against a rootfs or writes a file. The
+//! per-architecture library result it folds in is the check shared with the
+//! graphics side, from the availability module.
 
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::arch::Arch;
-use crate::audio::AudioServer;
+use crate::manifest::AudioServer;
 use crate::tree::Tree;
 
 use super::availability::ArchAvailability;
@@ -27,19 +28,17 @@ pub struct AnalyzeAudio {
   /// which is unusual since asking nothing defaults to every supported
   /// architecture.
   pub archs: Vec<EntryAnalyzeAudio>,
-  /// The sound server found running, named the way the rest of the system names
-  /// it. Always set, since detection always settles on one — falling back to bare
-  /// ALSA when no server is reachable.
+  /// The sound server found running, named the way the manifest and consumer name
+  /// it so the report and the real capture agree. Always set, since detection
+  /// always settles on one — falling back to bare ALSA when no server is
+  /// reachable.
   pub audio_server: String,
 }
 
 impl AnalyzeAudio {
   /// Gathers the host's audio picture into one report: the live sound server plus
   /// the per-architecture audio-library result. Where `analyze audio` does its
-  /// looking; like the rest of inspection it only reads the host. Every requested
-  /// architecture contributes a row, including one with nothing present, since an
-  /// architecture the host cannot serve at all is exactly the finding a user
-  /// needs to see.
+  /// looking; like the rest of inspection it only reads the host.
   pub fn collect(arches: &[&'static Arch], path_dir_host: &Path) -> AnalyzeAudio {
     let server = AudioServer::detect();
     let archs: Vec<EntryAnalyzeAudio> = arches

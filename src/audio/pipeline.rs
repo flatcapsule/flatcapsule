@@ -1,25 +1,61 @@
-//! Places the captured audio plugins where the libraries that load them will
-//! look.
+//! The audio arrangement step that follows capture: place the captured plugins
+//! where their loaders look, and steer ALSA clients at the host's sound server.
 //!
-//! Most captured libraries are found by the dynamic loader, which searches a path
-//! and matches a name, so a link in the architecture's captured-library directory
-//! is enough. Two families are not: they are opened from a subdirectory compiled
-//! into the library that loads them, and a plugin outside it is never opened and
-//! never complained about. This moves each family into the subdirectory its
-//! loader owns, and states every sandbox directory that subdirectory must appear
-//! at — because the location is a build-time choice distributions disagree on,
-//! and a single environment override could not serve a 64- and a 32-bit process
-//! at once.
+//! Capturing the client libraries is only half the work — an application holding
+//! them still can't reach the host's sound server until they're placed where
+//! their loaders search and told which server to talk to. After every
+//! architecture is captured, this moves the captured plugins into the
+//! subdirectories their loaders search, and writes a default-device redirect
+//! steering ALSA clients at whichever sound server the host runs.
 //!
-//! It runs after every architecture is captured, since a plugin is moved only if
-//! it was taken.
+//! The shape of all this is set by the one fact the application can't influence:
+//! which sound server owns the host session. That selects the redirect template
+//! and whether any redirect is written. The result is folded into the manifest.
+//! The audio counterpart to the Vulkan ICD rewrite.
 
 use std::fs;
 
 use anyhow::{Context, Result};
 
 use crate::env::Env;
+use crate::manifest::AudioServer;
 use crate::outcome::{AudioOutcome, CapturePool};
+
+/// The redirect an ALSA client reads when the host session is owned by PipeWire.
+/// Software opening the system's default playback or capture device assumes plain
+/// ALSA hardware; this re-points those defaults at the captured PipeWire bridge so
+/// unmodified applications reach the running server. Used as the redirect body only
+/// when a live PipeWire server was found.
+const TEMPLATE_CONF_PIPEWIRE: &str = r#"# Use PipeWire by default
+pcm.!default {
+    type pipewire
+    playback_node "-1"
+    capture_node "-1"
+}
+ctl.!default {
+    type pipewire
+}
+"#;
+
+/// The redirect an ALSA client reads when the host session is owned by PulseAudio.
+/// Same purpose as the PipeWire form — steering the default playback and capture
+/// devices at the captured server bridge — but keeps a hardware fallback so a
+/// client still has somewhere to go if the server is unreachable. Used when a live
+/// PulseAudio server, and no PipeWire server, was found.
+const TEMPLATE_CONF_PULSEAUDIO: &str = r#"# Use PulseAudio plugin hw
+pcm.!default {
+    type pulse
+    fallback "sysdefault"
+    hint {
+        show on
+        description "Default ALSA Output (currently PulseAudio Sound Server)"
+    }
+}
+ctl.!default {
+    type pulse
+    fallback "sysdefault"
+}
+"#;
 
 /// One family of captured audio plugins: the soname shape marking its members,
 /// the subdirectory its loader searches beneath each architecture's
@@ -68,23 +104,34 @@ impl PluginFamily {
 }
 
 /// Runs the audio arrangement. The run context supplies the host, output, and
-/// bind-prefix locations every step reads, and the record of what was placed
-/// fills in as each step completes, to hand to the resolver for the manifest.
-/// Holds the context by reference, so it neither owns nor outlives the run.
+/// bind-prefix locations every step reads; the detected sound server is fixed at
+/// the outset, since every later choice depends on it and it can't change mid-run;
+/// and the record of what was emitted fills in as each step completes, to hand to
+/// the resolver for the manifest. Holds the context by reference, so it neither
+/// owns nor outlives the run.
 pub struct Pipeline<'e> {
   env: &'e Env,
+  server: AudioServer,
   outcome: AudioOutcome,
 }
 
 impl<'e> Pipeline<'e> {
-  /// Prepares the arrangement against the run context. The record of placed
-  /// plugins starts empty; nothing is read or written until the steps run.
+  /// Prepares the arrangement. The one decision that shapes everything — which
+  /// sound server owns the host session — is settled here at construction rather
+  /// than rediscovered per step, so one answer governs the redirect template,
+  /// whether a redirect is written, and which server name reaches the manifest.
+  /// Detection inspects the live host session. The record of emitted artefacts
+  /// starts empty, carrying only the detected server until the steps run.
   pub fn new(env: &'e Env) -> Self {
+    let server = AudioServer::detect();
     Self {
       env,
+      server,
       outcome: AudioOutcome {
+        path_file_alsa_config: None,
         path_dir_alsa_plugin: None,
         path_dir_spa_plugin: None,
+        audio_server: server,
       },
     }
   }
@@ -92,10 +139,11 @@ impl<'e> Pipeline<'e> {
   /// Runs the whole arrangement and reports what it produced. Given the completed
   /// capture's pooled record — the per-architecture results and the names of every
   /// taken library — because the arrangement touches only those: a plugin is moved
-  /// only if it was captured. Each step's emitted location is recorded as it
-  /// succeeds, and the whole is returned for the resolver to write into the
-  /// manifest. A step failure aborts the run with context; partial progress on
-  /// disk is harmless because every step is safe to repeat.
+  /// only if it was captured, and the redirect work is driven by the already-known
+  /// server. Each step's emitted location is recorded as it succeeds, and the whole
+  /// is returned for the resolver to write into the manifest. A step failure aborts
+  /// the run with context; partial progress on disk is harmless because every step
+  /// is safe to repeat.
   pub fn run(mut self, captured: &CapturePool) -> Result<AudioOutcome> {
     self.outcome.path_dir_alsa_plugin = self
       .relocate_plugins(captured, &PluginFamily::ALSA_BRIDGE)
@@ -103,12 +151,13 @@ impl<'e> Pipeline<'e> {
     self.outcome.path_dir_spa_plugin = self
       .relocate_plugins(captured, &PluginFamily::SPA_SUPPORT)
       .context("relocating SPA support plugins")?;
+    self.outcome.path_file_alsa_config = self.write_conf().context("writing alsa.conf.d redirect")?;
     Ok(self.outcome)
   }
 
   /// Capture leaves every taken library side by side in one flat directory per
-  /// architecture, but a plugin loader doesn't look there — it searches a specific
-  /// subdirectory it owns. This moves one family's plugins out of the flat
+  /// architecture, but a plugin loader doesn't look there — it searches a
+  /// specific subdirectory it owns. This moves one family's plugins out of the flat
   /// directory into where their loader will find them, so a captured plugin is
   /// reachable, not just present. The caller names the family, and the family's own
   /// facts — membership test, loader subdirectory, manifest name — drive the move,
@@ -147,5 +196,84 @@ impl<'e> Pipeline<'e> {
       }
     }
     Ok((count_relocated > 0).then(|| family.path_rel_manifest.to_string()))
+  }
+
+  /// Writes the config drop-in that makes an unaware ALSA client open the host's
+  /// sound server instead of raw hardware. The body and filename follow from which
+  /// server owns the host session, settled when the arrangement began. A host with
+  /// no modern sound server needs no steering — plain ALSA already works — so
+  /// nothing is written and the absence is reported, leaving no stray directory.
+  /// The location reported is what the manifest records for the consumer to bind.
+  fn write_conf(&self) -> Result<Option<String>> {
+    let (str_filename, str_content) = match self.server {
+      AudioServer::Pipewire => ("99-pipewire-default.conf", TEMPLATE_CONF_PIPEWIRE),
+      AudioServer::Pulseaudio => ("50-pulseaudio.conf", TEMPLATE_CONF_PULSEAUDIO),
+      AudioServer::AlsaOnly => return Ok(None),
+    };
+    let path_dir_confd_rel = "etc/alsa/conf.d";
+    let path_dir_confd = self.env.path_dir_out.join(path_dir_confd_rel);
+    fs::create_dir_all(&path_dir_confd).with_context(|| format!("creating {}", path_dir_confd.display()))?;
+    let path_file_conf = path_dir_confd.join(str_filename);
+    fs::write(&path_file_conf, str_content).with_context(|| format!("writing {}", path_file_conf.display()))?;
+    Ok(Some(format!("{}/{}", path_dir_confd_rel, str_filename)))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::env::Env;
+  use crate::manifest::AudioServer;
+  use crate::outcome::AudioOutcome;
+  use tempfile::TempDir;
+
+  /// Build a Pipeline over `env` with a chosen server, bypassing host detection
+  /// so `write_conf` can be exercised deterministically.
+  fn pipeline_for(env: &Env, server: AudioServer) -> Pipeline<'_> {
+    Pipeline {
+      env,
+      server,
+      outcome: AudioOutcome {
+        path_file_alsa_config: None,
+        path_dir_alsa_plugin: None,
+        path_dir_spa_plugin: None,
+        audio_server: server,
+      },
+    }
+  }
+
+  #[test]
+  fn write_conf_pipewire_emits_99_pipewire_default() {
+    let tmp = TempDir::new().expect("tempdir");
+    let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
+    let outcome = pipeline_for(&env, AudioServer::Pipewire)
+      .write_conf()
+      .expect("write_conf Pipewire");
+    assert_eq!(outcome.as_deref(), Some("etc/alsa/conf.d/99-pipewire-default.conf"));
+    let str_content = fs::read_to_string(tmp.path().join("etc/alsa/conf.d/99-pipewire-default.conf")).expect("read");
+    assert!(str_content.contains("type pipewire"), "PipeWire template must contain 'type pipewire'");
+  }
+
+  #[test]
+  fn write_conf_pulseaudio_emits_50_pulseaudio() {
+    let tmp = TempDir::new().expect("tempdir");
+    let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
+    let outcome = pipeline_for(&env, AudioServer::Pulseaudio)
+      .write_conf()
+      .expect("write_conf Pulseaudio");
+    assert_eq!(outcome.as_deref(), Some("etc/alsa/conf.d/50-pulseaudio.conf"));
+    let str_content = fs::read_to_string(tmp.path().join("etc/alsa/conf.d/50-pulseaudio.conf")).expect("read");
+    assert!(str_content.contains("type pulse"), "PulseAudio template must contain 'type pulse'");
+  }
+
+  #[test]
+  fn write_conf_alsa_only_writes_nothing() {
+    let tmp = TempDir::new().expect("tempdir");
+    let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
+    let outcome = pipeline_for(&env, AudioServer::AlsaOnly)
+      .write_conf()
+      .expect("write_conf AlsaOnly");
+    assert_eq!(outcome, None);
+    assert!(!tmp.path().join("etc/alsa/conf.d").exists(), "alsa-only must not create conf.d");
   }
 }
