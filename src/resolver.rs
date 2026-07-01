@@ -36,7 +36,9 @@ pub struct Resolver<'e> {
   /// Where, relative to the output root, the reissued Vulkan driver manifests
   /// were written, folded in when that step completes.
   path_dir_vulkan_icd: String,
-  /// What the audio pass produced. None when audio was not captured.
+  /// What the audio pass produced: the emitted config, plugin, and mirror
+  /// locations plus the detected sound server. None when audio was not
+  /// captured.
   audio_outcome: Option<AudioOutcome>,
 }
 
@@ -116,11 +118,11 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
-  /// Captures the audio stack: relocates the bridge plugins and points ALSA at
-  /// the host's sound server. Capturing the client libraries alone is not
-  /// enough — those extra pieces are what let an unmodified client reach the
-  /// host's audio. Stores the result (including the detected sound server) in
-  /// `audio_outcome`. See `audio` for the steps.
+  /// Captures the audio stack: relocates the bridge plugins, points ALSA at the
+  /// host's sound server, and mirrors the audio data trees. Capturing the client
+  /// libraries alone is not enough — those extra pieces are what let an
+  /// unmodified client reach the host's audio. Stores the result (including the
+  /// detected sound server) in `audio_outcome`. See `audio` for the steps.
   fn capture_audio(&mut self) -> Result<()> {
     let outcome = crate::audio::Pipeline::new(self.env)
       .run(&self.captured)
@@ -143,6 +145,8 @@ impl<'e> Resolver<'e> {
       path_file_alsa_config: audio.and_then(|a| a.path_file_alsa_config.clone()),
       path_dir_alsa_plugin: audio.and_then(|a| a.path_dir_alsa_plugin.clone()),
       path_dir_spa_plugin: audio.and_then(|a| a.path_dir_spa_plugin.clone()),
+      path_dir_alsa_data: audio.and_then(|a| a.path_dir_alsa_data.clone()),
+      path_dir_pipewire_data: audio.and_then(|a| a.path_dir_pipewire_data.clone()),
       audio_server: audio.map(|a| a.audio_server),
     };
     top.write(&self.env.path_dir_out)?;

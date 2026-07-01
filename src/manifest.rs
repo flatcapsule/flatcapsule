@@ -17,11 +17,12 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 
 /// The whole-run summary of a capture: the one document the consumer reads to
-/// learn what host driver userspace to bind into the sandbox and where.
-/// Assembled at the end of a run by folding every step's results into one
-/// serialisable shape. The audio record is absent unless audio capture ran, so
-/// the document stays honest about which stacks a run touched: absence means
-/// "this stack wasn't captured", never "captured but empty".
+/// learn what host driver userspace to bind into the sandbox and where. Assembled
+/// at the end of a run by folding every step's results — the per-architecture GPU
+/// results, the Vulkan ICD rewrite, and the audio post-walk — into one
+/// serialisable shape. Most fields concern audio and are absent unless audio
+/// capture ran, so the record stays honest about which stacks a run touched: an
+/// absent field means "this stack wasn't captured", never "captured but empty".
 #[derive(Debug, Serialize)]
 pub struct Manifest {
   /// The wiring for every architecture the run captured, in capture order.
@@ -54,6 +55,16 @@ pub struct Manifest {
   /// one such plugin was taken from the host.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub path_dir_spa_plugin: Option<String>,
+  /// Where, relative to the output root, the host's ALSA data tree was mirrored as
+  /// a symlink farm pointing back at the host. Present only when audio capture ran
+  /// and the host has such a tree.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub path_dir_alsa_data: Option<String>,
+  /// Where, relative to the output root, the host's PipeWire client configuration
+  /// tree was mirrored as a symlink farm pointing back at the host. Present only
+  /// when audio capture ran and the host has such a tree.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub path_dir_pipewire_data: Option<String>,
   /// Which sound server the host ran when audio was captured. The consumer uses it
   /// to apply server-specific behaviour without probing the host again, and
   /// diagnostic reports show it. Present only when audio capture ran; absent marks

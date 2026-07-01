@@ -28,20 +28,23 @@ pub struct Env {
   /// for. Read only: to find which architectures the rootfs runs, and to compare
   /// libraries.
   pub path_dir_rootfs: PathBuf,
-  /// The host root: the source of the captured driver userspace. Read to resolve
-  /// each soname to a file and to compare against the bundled libraries. Usually
-  /// the real system root, but can point elsewhere to capture from a stand-in
-  /// tree. Read only.
+  /// The host root: the source of the captured driver and audio userspace. Read
+  /// to resolve each soname to a file, compare against the bundled libraries,
+  /// scan for the Vulkan ICD manifests, and mirror the audio data trees.
+  /// Usually the real system root, but can point elsewhere to test against a
+  /// stand-in tree. Read only.
   pub path_dir_host: PathBuf,
   /// The path inside the sandbox where the host filesystem will be mounted.
   /// flatcapsule writes the symlinks now, but they are followed later inside the
   /// sandbox, where the host appears under this prefix rather than at its real
-  /// root — so every captured-library link target is the host path with this
-  /// prepended. Held absolute with no trailing slash so composed link targets are
-  /// well-formed.
+  /// root — so every captured-library and mirrored-data link target is the host
+  /// path with this prepended. Held absolute with no trailing slash so composed
+  /// link targets are well-formed.
   pub host_prefix: String,
-  /// Where the run writes everything: the per-architecture captured-library link
-  /// trees. The only place flatcapsule writes; created when the context is built.
+  /// Where the run writes everything: the per-architecture captured-library
+  /// link trees, the rewritten Vulkan ICD manifests, the relocated audio
+  /// plugins and mirrored data, and the manifest tying them together. The only
+  /// place flatcapsule writes; created when the context is built.
   pub path_dir_out: PathBuf,
 }
 

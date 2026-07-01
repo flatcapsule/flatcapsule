@@ -127,9 +127,9 @@ impl CapturePool {
 /// What the audio post-pass left in the output tree, for the resolver to copy
 /// into the manifest. The audio work runs only after every architecture's
 /// libraries are settled, and most of it is conditional on the host: a redirect
-/// only when a sound server is running. So each location it might produce is
-/// reported present-or-absent, and absent means that artefact didn't apply on
-/// this host, not that anything failed.
+/// only when a sound server is running, a data tree only when the host has one.
+/// So each location it might produce is reported present-or-absent, and absent
+/// means that artefact didn't apply on this host, not that anything failed.
 ///
 /// Alongside the locations is the one piece of state the pass discovered: which
 /// sound server the host session runs. That chose the redirect and the plugins to
@@ -149,6 +149,12 @@ pub struct AudioOutcome {
   /// directory, PipeWire's support plugins were moved into so its loader finds
   /// them. Absent when no such plugin was taken from the host.
   pub path_dir_spa_plugin: Option<String>,
+  /// Where, beneath the output root, the host's ALSA data tree was re-staged as
+  /// links back to the host. Absent when the host has no such tree.
+  pub path_dir_alsa_data: Option<String>,
+  /// Where, beneath the output root, the host's PipeWire client configuration was
+  /// re-staged as links back to the host. Absent when the host has no such tree.
+  pub path_dir_pipewire_data: Option<String>,
   /// The sound server found running in the host's session. The choice that drove
   /// the redirect and plugin moves, kept so the consumer and the inspection
   /// reports share one answer rather than each re-probing the host.
