@@ -4,10 +4,11 @@
 //! once at the start and never change, so every step reads them from here
 //! instead of passing the same paths around.
 //!
-//! Two forms live here. The run as a whole uses the context as-is.
-//! Per-architecture steps (discovery, capture) use `ArchEnv`, the same context
-//! narrowed to one architecture, so holding an `ArchEnv` is itself proof an
-//! architecture is in scope.
+//! Two forms live here. Cross-architecture steps (the Vulkan ICD rewrite, the
+//! audio post-walk) use the context as-is. Per-architecture steps (discovery,
+//! capture, loader resolution) use `ArchEnv`, the same context narrowed to one
+//! architecture, so holding an `ArchEnv` is itself proof an architecture is in
+//! scope.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,9 +25,9 @@ use crate::tree::Tree;
 /// reach it through `ArchEnv`.
 pub struct Env {
   /// The bundled rootfs. Each host library is compared against its counterpart
-  /// here — the version namespace and symbols the sandboxed program was linked
-  /// for. Read only: to find which architectures the rootfs runs, and to compare
-  /// libraries.
+  /// here — the version, symbols, and loader the sandboxed program was linked
+  /// for. Read only: to find which architectures the rootfs runs, to compare
+  /// libraries, and to locate the bundled loader.
   pub path_dir_rootfs: PathBuf,
   /// The host root: the source of the captured driver and audio userspace. Read
   /// to resolve each soname to a file, compare against the bundled libraries,
@@ -84,19 +85,19 @@ impl Env {
   }
 
   /// Returns a view of this context paired with one architecture. Only the
-  /// discovery and capture steps are architecture-specific; rather than thread
-  /// the architecture through every call, they hold an `ArchEnv`. The view
-  /// borrows the context, so per-architecture work never bleeds across
+  /// discovery, capture, and loader steps are architecture-specific; rather than
+  /// thread the architecture through every call, they hold an `ArchEnv`. The
+  /// view borrows the context, so per-architecture work never bleeds across
   /// architectures, and handing one out costs nothing.
   pub fn narrow(&self, arch: &'static Arch) -> ArchEnv<'_> {
     ArchEnv { env: self, arch }
   }
 
   /// Where a host file will appear from inside the sandbox: its host path
-  /// re-rooted under `host_prefix`. Every emitted link target is built from this,
-  /// so it lives next to the no-trailing-slash guarantee it relies on. Accepts
-  /// host-absolute or host-relative paths alike; either way the result is the
-  /// same.
+  /// re-rooted under `host_prefix`. Every emitted link target and mirrored-tree
+  /// prefix is built from this, so it lives next to the no-trailing-slash
+  /// guarantee it relies on. Accepts host-absolute or host-relative paths
+  /// alike; either way the result is the same.
   pub fn target_in_sandbox(&self, path_host: &Path) -> String {
     let rel = path_host.to_string_lossy();
     format!("{}/{}", self.host_prefix, rel.trim_start_matches('/'))
@@ -105,10 +106,10 @@ impl Env {
 
 /// The run context as one architecture's steps see it: the shared, read-only
 /// context paired with the architecture in scope. The per-architecture work —
-/// the dependency walk and the capture it feeds — holds one of these instead of
-/// the bare context, so a step that has it always has an architecture. A cheap
-/// borrow of the context plus a pointer to fixed reference data, copied freely,
-/// alive for one architecture's pass.
+/// the dependency walk, the capture, the matched-pair loader resolution — holds
+/// one of these instead of the bare context, so a step that has it always has
+/// an architecture. A cheap borrow of the context plus a pointer to fixed
+/// reference data, copied freely, alive for one architecture's pass.
 #[derive(Clone, Copy)]
 pub struct ArchEnv<'e> {
   /// The shared run context this view narrows; every coordinate a

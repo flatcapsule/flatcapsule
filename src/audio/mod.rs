@@ -4,8 +4,8 @@
 //! Capturing the audio client libraries decides which libraries go into the
 //! sandbox, but an application holding them still can't make sound until they sit
 //! where their loaders search, until ALSA-only clients are steered at whichever
-//! sound server the host runs, and until the host's audio data is reachable inside
-//! the sandbox. This does that arrangement, after every
+//! sound server the host runs, and until the host's audio data and firmware are
+//! reachable inside the sandbox. This does that arrangement, after every
 //! architecture is captured — the audio counterpart to the Vulkan ICD rewrite.
 //!
 //! The arranging — relocating plugins, writing the redirect, mirroring the data

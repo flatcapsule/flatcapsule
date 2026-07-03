@@ -44,9 +44,9 @@ pub struct Resolver<'e> {
 
 impl<'e> Resolver<'e> {
   /// Builds a `Resolver`, computing the seed libraries from `kinds` and
-  /// resolving the architectures: the explicit list when given, otherwise those
-  /// the bundled rootfs can run. Errors here (unknown architecture, or a rootfs
-  /// that can run none) so the run fails before any capture work begins.
+  /// resolving the architectures: the explicit list when given, otherwise
+  /// those the bundled rootfs can run. Errors here (unknown architecture, or a
+  /// rootfs that can run none) so the run fails before any capture work begins.
   pub fn new(env: &'e Env, kinds: KindSet, arches_explicit: &[String]) -> Result<Self> {
     let seeds = kinds.seeds();
     let arches: Vec<&'static Arch> = if arches_explicit.is_empty() {
@@ -119,10 +119,11 @@ impl<'e> Resolver<'e> {
   }
 
   /// Captures the audio stack: relocates the bridge plugins, points ALSA at the
-  /// host's sound server, and mirrors the audio data trees. Capturing the client
-  /// libraries alone is not enough — those extra pieces are what let an
-  /// unmodified client reach the host's audio. Stores the result (including the
-  /// detected sound server) in `audio_outcome`. See `audio` for the steps.
+  /// host's sound server, and mirrors the audio data and firmware trees.
+  /// Capturing the client libraries alone is not enough — those extra pieces
+  /// are what let an unmodified client reach the host's audio. Stores the
+  /// result (including the detected sound server) in `audio_outcome`. See
+  /// `audio` for the steps.
   fn capture_audio(&mut self) -> Result<()> {
     let outcome = crate::audio::Pipeline::new(self.env)
       .run(&self.captured)
@@ -147,6 +148,7 @@ impl<'e> Resolver<'e> {
       path_dir_spa_plugin: audio.and_then(|a| a.path_dir_spa_plugin.clone()),
       path_dir_alsa_data: audio.and_then(|a| a.path_dir_alsa_data.clone()),
       path_dir_pipewire_data: audio.and_then(|a| a.path_dir_pipewire_data.clone()),
+      path_dir_alsa_topology: audio.and_then(|a| a.path_dir_alsa_topology.clone()),
       audio_server: audio.map(|a| a.audio_server),
     };
     top.write(&self.env.path_dir_out)?;

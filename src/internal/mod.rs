@@ -11,7 +11,7 @@
 //! capability, and the meaning of any value tree or mirrored directory stays with
 //! the caller. The inspection reports use the flat-text encoder and the dual-form
 //! renderer once they've reduced to a generic value tree; the audio stages use the
-//! link-mirroring primitive for the host's config trees.
+//! link-mirroring primitive for the host's config and firmware trees.
 
 pub mod report;
 pub mod shout;

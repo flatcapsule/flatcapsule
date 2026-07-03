@@ -8,7 +8,8 @@
 //! architecture is captured, this moves the captured plugins into the
 //! subdirectories their loaders search, writes a default-device redirect steering
 //! ALSA clients at whichever sound server the host runs, and makes the host's
-//! audio data — device profiles, server config — reachable inside the sandbox.
+//! audio data — device profiles, server config, firmware topology — reachable
+//! inside the sandbox.
 //!
 //! The shape of all this is set by the one fact the application can't influence:
 //! which sound server owns the host session. That selects the redirect template
@@ -137,6 +138,7 @@ impl<'e> Pipeline<'e> {
         path_dir_spa_plugin: None,
         path_dir_alsa_data: None,
         path_dir_pipewire_data: None,
+        path_dir_alsa_topology: None,
         audio_server: server,
       },
     }
@@ -164,6 +166,7 @@ impl<'e> Pipeline<'e> {
     self.outcome.path_dir_pipewire_data = self
       .mirror_data("usr/share/pipewire", "share/pipewire")
       .context("mirroring /usr/share/pipewire")?;
+    self.outcome.path_dir_alsa_topology = self.mirror_topology().context("mirroring SOF firmware topology")?;
     Ok(self.outcome)
   }
 
@@ -247,6 +250,29 @@ impl<'e> Pipeline<'e> {
     TreeMirror::mirror(&path_dir_src, &path_dir_dst, &target_prefix)?;
     Ok(Some(dst_rel.to_string()))
   }
+
+  /// Makes the host's audio firmware topology reachable inside the sandbox, for the
+  /// machines that need it. Systems with an Intel audio DSP load a topology
+  /// description at runtime that must match the host's; like the other data trees
+  /// it's reproduced as links pointing back at the host through the host-bind
+  /// location, not copied. The host keeps this in either of two places depending on
+  /// whether its system directories are merged, so both are tried and the first
+  /// that exists is used. Most machines have no such DSP, so finding neither is the
+  /// ordinary case and is reported as nothing to mirror, not a fault.
+  fn mirror_topology(&self) -> Result<Option<String>> {
+    let candidates = ["usr/lib/firmware/intel/sof-tplg", "lib/firmware/intel/sof-tplg"];
+    for candidate in candidates {
+      let path_dir_src = self.env.path_dir_host.join(candidate);
+      if !path_dir_src.is_dir() {
+        continue;
+      }
+      let path_dir_dst = self.env.path_dir_out.join("lib/firmware/intel/sof-tplg");
+      let target_prefix = self.env.target_in_sandbox(Path::new(candidate));
+      TreeMirror::mirror(&path_dir_src, &path_dir_dst, &target_prefix)?;
+      return Ok(Some("lib/firmware/intel/sof-tplg".to_string()));
+    }
+    Ok(None)
+  }
 }
 
 #[cfg(test)]
@@ -269,6 +295,7 @@ mod tests {
         path_dir_spa_plugin: None,
         path_dir_alsa_data: None,
         path_dir_pipewire_data: None,
+        path_dir_alsa_topology: None,
         audio_server: server,
       },
     }

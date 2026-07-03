@@ -40,10 +40,10 @@ impl TreeMirror {
   /// link is replaced, not treated as a conflict — so an overlapping capture
   /// settles to the same result instead of failing.
   ///
-  /// The audio stages use this to make the host's ALSA and PipeWire data
-  /// reachable, passing the host-mount location joined with the tree's own path as
-  /// the prefix; what's built here is exactly what the consumer binds and what the
-  /// manifest points to.
+  /// The audio stages use this to make the host's ALSA and PipeWire data and its
+  /// firmware topology reachable, passing the host-mount location joined with the
+  /// tree's own path as the prefix; what's built here is exactly what the consumer
+  /// binds and what the manifest points to.
   pub fn mirror(src: &Path, dst: &Path, target_prefix: &str) -> Result<()> {
     fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
     for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {

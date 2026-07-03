@@ -65,6 +65,12 @@ pub struct Manifest {
   /// when audio capture ran and the host has such a tree.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub path_dir_pipewire_data: Option<String>,
+  /// Where, relative to the output root, the host's SOF firmware topology was
+  /// mirrored as a symlink farm. Present only when the host has such a tree, which
+  /// is the exception — most desktop hardware doesn't use SOF — so this is absent
+  /// on most machines.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub path_dir_alsa_topology: Option<String>,
   /// Which sound server the host ran when audio was captured. The consumer uses it
   /// to apply server-specific behaviour without probing the host again, and
   /// diagnostic reports show it. Present only when audio capture ran; absent marks

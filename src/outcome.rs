@@ -155,6 +155,10 @@ pub struct AudioOutcome {
   /// Where, beneath the output root, the host's PipeWire client configuration was
   /// re-staged as links back to the host. Absent when the host has no such tree.
   pub path_dir_pipewire_data: Option<String>,
+  /// Where, beneath the output root, the host's SOF firmware audio topology was
+  /// re-staged as links back to the host. Absent on hardware with no such
+  /// firmware — typically any machine without an Intel audio DSP.
+  pub path_dir_alsa_topology: Option<String>,
   /// The sound server found running in the host's session. The choice that drove
   /// the redirect and plugin moves, kept so the consumer and the inspection
   /// reports share one answer rather than each re-probing the host.
