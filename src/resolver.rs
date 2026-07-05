@@ -88,7 +88,7 @@ impl<'e> Resolver<'e> {
   /// one architecture, runs the pipeline against it, and folds the result into
   /// `captured`: the per-architecture manifest entry plus the set of libraries
   /// taken (which the ICD rewrite and audio pass read later). Each
-  /// architecture's tally is printed to stderr.
+  /// architecture's tally and loader override are printed to stderr.
   fn capture_closure(&mut self) -> Result<()> {
     eprintln!("flatcapsule: arches: {}", self.arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
 
@@ -99,7 +99,16 @@ impl<'e> Resolver<'e> {
         .run()
         .with_context(|| format!("gpu pipeline for {}", arch.tuple))?;
 
-      eprintln!("flatcapsule: {}: {} captured", arch.tuple, outcome.libs_captured.len());
+      eprintln!(
+        "flatcapsule: {}: {} captured, ld-linux override = {}",
+        arch.tuple,
+        outcome.libs_captured.len(),
+        outcome
+          .entry
+          .path_file_ld_linux_override
+          .as_deref()
+          .unwrap_or("(not needed)"),
+      );
 
       self.captured.absorb(outcome);
     }
