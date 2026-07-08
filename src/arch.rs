@@ -15,8 +15,11 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
-// The machine markings belong to the module that owns the object format; the
-// table only quotes them.
+// The `EM_*` machine markings live with the ELF reader that owns the object
+// format; this module uses them to build the table and to confirm a candidate's
+// architecture. The `FLAG_*` cache markings live with the loader-cache reader
+// for the same reason.
+use crate::ldcache::{FLAG_AARCH64_LIB64, FLAG_ARM_LIBHF, FLAG_ELF_LIBC6, FLAG_X8664_LIB64};
 use crate::shared_object::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64, SharedObject};
 
 /// One supported architecture, reduced to the facts a capture needs to find and
@@ -73,6 +76,13 @@ pub struct Arch {
   /// 32/64-bit runs, so the plugins are made present at every location, listed
   /// here. The 32-bit entry omits the flat shared path, same as the SPA list.
   pub alsa_plugin_dirs_aliases: &'static [&'static str],
+  /// The flag word `ldconfig` stamps on this architecture's entries in
+  /// `ld.so.cache`: the libc kind in the low bits combined with the
+  /// architecture marking above them (the `FLAG_*` constants restated in
+  /// `ldcache`). A multiarch cache lists every architecture's libraries in
+  /// one table and the loader picks entries by this word, so asking whether
+  /// the cache serves a name is only meaningful together with it.
+  pub ld_cache_flags: u32,
 }
 
 /// Every architecture flatcapsule supports, one fixed entry each. The closed set
@@ -120,6 +130,7 @@ pub const ALL: &[Arch] = &[
       "/usr/lib/alsa-lib",
       "/usr/lib64/alsa-lib",
     ],
+    ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_X8664_LIB64,
   },
   Arch {
     tuple: "i386-linux-gnu",
@@ -151,6 +162,8 @@ pub const ALL: &[Arch] = &[
     ],
     spa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/spa-0.2", "/usr/lib32/spa-0.2"],
     alsa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/alsa-lib", "/usr/lib32/alsa-lib"],
+    // 32-bit x86 carries no architecture bits beside the libc kind.
+    ld_cache_flags: FLAG_ELF_LIBC6,
   },
   Arch {
     tuple: "aarch64-linux-gnu",
@@ -184,6 +197,7 @@ pub const ALL: &[Arch] = &[
       "/usr/lib/alsa-lib",
       "/usr/lib64/alsa-lib",
     ],
+    ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_AARCH64_LIB64,
   },
   Arch {
     tuple: "arm-linux-gnueabihf",
@@ -209,6 +223,7 @@ pub const ALL: &[Arch] = &[
     ],
     spa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/spa-0.2", "/usr/lib/spa-0.2"],
     alsa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/alsa-lib", "/usr/lib/alsa-lib"],
+    ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_ARM_LIBHF,
   },
 ];
 

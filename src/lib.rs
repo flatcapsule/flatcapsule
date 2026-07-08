@@ -23,22 +23,13 @@
 //! directory it was given, and never performs the binds — that last step is a
 //! separate consumer that reads the manifest.
 //!
-//! The modules below are the public surface the CLI drives: the per-architecture
-//! facts, the audio post-walk and the sound server detection behind it, the
-//! discovery walk and the classification
-//! that emits the links, the command-line grammar and dispatch, the
-//! host-vs-rootfs comparison and the
-//! decision it feeds, the validated run context, the reissue of the host's
-//! Vulkan driver manifests, the read-only inspection itself
-//! — card probe, availability check, and the records the reports are shaped into
-//! — the manifest schema, the structured step outputs, the governing policy the
-//! comparison and the capture both consult, the seed libraries a walk starts
-//! from and the parts
-//! list the audio side is checked against, the ELF reader that tells one
-//! architecture's libraries from another's and lists what each needs and
-//! exports, the filesystem view a library is looked for through, and the
-//! domain-agnostic output mechanics.
+//! The modules below are the public surface the CLI drives: the run context,
+//! per-architecture facts, the dependency walk, the host-vs-rootfs decision,
+//! the capture and its alias preservation, the GPU and audio post-walks, the
+//! structured step outputs, the manifest schema, the diagnostics-only
+//! inspection mode, and the domain-agnostic file helpers.
 
+pub mod alias;
 pub mod arch;
 pub mod audio;
 pub mod capture;
@@ -50,6 +41,7 @@ pub mod gpu;
 pub mod icd;
 pub mod inspect;
 pub mod internal;
+pub mod ldcache;
 pub mod manifest;
 pub mod outcome;
 pub mod policy;

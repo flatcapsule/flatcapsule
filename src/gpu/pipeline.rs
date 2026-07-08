@@ -83,6 +83,7 @@ impl<'e> Pipeline<'e> {
     Ok(GpuOutcome {
       entry,
       libs_captured: outcome.captured,
+      count_aliases_preserved: outcome.aliases_preserved.len(),
     })
   }
 

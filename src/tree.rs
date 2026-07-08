@@ -179,8 +179,10 @@ impl<'a> Tree<'a> {
   /// leads back to the root's own top and never escapes to the host. This locates
   /// the loader destination honestly inside the root's symlinks — a naive
   /// outer-filesystem resolution would chase an absolute link out of the root and
-  /// name a file the program never reaches. Link-following is bounded so a cycle
-  /// can't trap the trace; it settles for the best place reached.
+  /// name a file the program never reaches — and the alias-preservation pass
+  /// resolves rootfs alias links through it under the same rule. Link-following
+  /// is bounded so a cycle can't trap the trace; it settles for the best place
+  /// reached.
   pub(crate) fn canonicalize_in_root(&self, target: &Path) -> PathBuf {
     let mut remaining: VecDeque<OsString> = Self::path_components(target).into();
     let mut resolved = PathBuf::from("/");

@@ -33,6 +33,12 @@ pub struct CaptureOutcome {
   /// true the bundled loader can't be trusted, since a process it starts against
   /// a host C library would fail before reaching its entry point.
   pub libc_was_captured: bool,
+  /// The rootfs alias names preserved into the captured-library directory —
+  /// names only the rootfs loader's compiled-in search directories served,
+  /// re-homed because the loader override discards those directories. Empty
+  /// whenever the C library was not taken, since then the rootfs loader and its
+  /// directories stay in place.
+  pub aliases_preserved: Vec<String>,
 }
 
 /// The matched loader override one architecture's pass settled on: the host's
@@ -70,6 +76,11 @@ pub struct GpuOutcome {
   /// the names into the cross-architecture set that later steers Vulkan
   /// loader-manifest rewriting.
   pub libs_captured: Vec<String>,
+  /// How many rootfs alias names the pass preserved beside the captured
+  /// libraries (see `alias`). Diagnostic only — the consumer binds the whole
+  /// captured-library directory either way — surfaced so the run's narration
+  /// accounts for every link the directory holds.
+  pub count_aliases_preserved: usize,
 }
 
 /// Everything the per-architecture passes produced, pooled across the run: the

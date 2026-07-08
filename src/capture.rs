@@ -21,6 +21,7 @@ use std::os::unix::fs::symlink;
 
 use anyhow::{Context, Result};
 
+use crate::alias::AliasPreserver;
 use crate::decide::Verdict;
 use crate::env::ArchEnv;
 use crate::outcome::CaptureOutcome;
@@ -72,22 +73,33 @@ impl<'e> Capture<'e> {
     })
   }
 
-  /// Decides the whole inventory and returns the libraries taken from the host,
-  /// and whether the host's C library was among them (which the command layer
-  /// reads to know it must also override the program loader). Ordering is the
+  /// Decides the whole inventory and returns what was found. Ordering is the
   /// point: ordinary libraries are decided and acted on directly, but the
   /// C-library family can't be touched until the C library's decision exists, and
   /// the family's runtime helpers can't be gathered until the family is known to
-  /// be taken — so classification comes first, then the family-wide steps, in that
-  /// order. Consumes the pass, since a pass runs once.
+  /// be taken — so classification comes first, then the family-wide steps, in
+  /// that order. A taken C library means the consumer will override the program
+  /// loader, which discards the rootfs loader's compiled-in search directories —
+  /// so the pass then preserves the rootfs alias names only those directories
+  /// served (see `alias`), after every capture link exists for them to yield to.
+  /// Returns the libraries taken from the host, whether the host's C library was
+  /// among them (which the GPU pipeline reads to know it must also override the
+  /// program loader), and the alias names preserved. Consumes the pass, since a
+  /// pass runs once.
   pub(crate) fn run(mut self, closure: &[Entry]) -> Result<CaptureOutcome> {
     self.classify(closure)?;
     self.deferred_apply()?;
     self.relatives_capture()?;
     let libc_was_captured = self.libc_was_captured();
+    let aliases_preserved = if libc_was_captured {
+      AliasPreserver::new(self.env).run()?
+    } else {
+      Vec::new()
+    };
     Ok(CaptureOutcome {
       captured: self.captured,
       libc_was_captured,
+      aliases_preserved,
     })
   }
 

@@ -100,9 +100,10 @@ impl<'e> Resolver<'e> {
         .with_context(|| format!("gpu pipeline for {}", arch.tuple))?;
 
       eprintln!(
-        "flatcapsule: {}: {} captured, ld-linux override = {}",
+        "flatcapsule: {}: {} captured, {} aliases preserved, ld-linux override = {}",
         arch.tuple,
         outcome.libs_captured.len(),
+        outcome.count_aliases_preserved,
         outcome
           .entry
           .path_file_ld_linux_override
