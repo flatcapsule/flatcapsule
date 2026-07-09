@@ -35,17 +35,21 @@ const GLIBC_FAMILY: &[&str] = &[
   "libutil.so.1",
 ];
 
-/// The name-service backends the C library's own release ships and opens by name
-/// at runtime, rather than declaring them as ordinary dependencies, so the walk
-/// never sees them. Built and versioned alongside the rest of the family, so
-/// whenever the host C library is taken these must be too, or a runtime lookup
-/// would land on a stale rootfs copy. The capture uses this to gather them in
-/// deliberately.
+/// Helper libraries the C library loads itself at runtime — name-service plugins
+/// and the like — rather than declaring as ordinary dependencies, so the walk
+/// never sees them. Paired to the same C library release, so whenever the host C
+/// library is taken these must be too, or a runtime lookup would land on a stale
+/// rootfs copy. The capture uses this to gather them in deliberately.
 const GLIBC_RELATIVES: &[&str] = &[
+  "libidn2.so.0",
   "libnss_compat.so.2",
   "libnss_db.so.2",
   "libnss_dns.so.2",
   "libnss_files.so.2",
+  "libnss_mdns4_minimal.so.2",
+  "libnss_mdns_minimal.so.2",
+  "libnss_systemd.so.2",
+  "libnss_resolve.so.2",
 ];
 
 /// Policy for an ordinary library: every published version name is real ABI and
