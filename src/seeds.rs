@@ -72,6 +72,12 @@ pub const VULKAN_ICDS_MESA: &[&str] = &[
   "libvulkan_nouveau.so",
 ];
 
+/// The GBM backends, which libgbm dlopens by constructed path — never through
+/// a dependency record — so the walk can't reach them by reference and each
+/// is named outright. `dri_gbm.so` serves every Mesa-driven GPU;
+/// `nvidia-drm_gbm.so` is the proprietary NVIDIA driver's.
+pub const GBM_BACKENDS: &[&str] = &["dri_gbm.so", "nvidia-drm_gbm.so"];
+
 /// NVIDIA's application-facing libraries, for a host running the proprietary
 /// driver: its own OpenGL and Vulkan, the compute and video stacks (CUDA,
 /// OpenCL, encode/decode, optical flow), and the EGL glue for GBM, Wayland, and
@@ -202,6 +208,7 @@ impl Kind {
       Kind::Gpu => {
         out.extend_from_slice(GPU_VENDOR_NEUTRAL);
         out.extend_from_slice(VULKAN_ICDS_MESA);
+        out.extend_from_slice(GBM_BACKENDS);
         out.extend_from_slice(GPU_NVIDIA_PUBLIC);
       }
       Kind::Audio => {
@@ -318,6 +325,13 @@ mod tests {
       seeds.contains(&"libspa-support.so"),
       "audio_all missing libspa-support.so — libpipewire fails pw_init without it"
     );
+  }
+
+  #[test]
+  fn gpu_seeds_contain_gbm_backends() {
+    let seeds = Kind::Gpu.seeds();
+    assert!(seeds.contains(&"dri_gbm.so"), "gpu seeds missing dri_gbm.so — EGL-on-GBM fails without it");
+    assert!(seeds.contains(&"nvidia-drm_gbm.so"), "gpu seeds missing the NVIDIA GBM backend");
   }
 
   #[test]

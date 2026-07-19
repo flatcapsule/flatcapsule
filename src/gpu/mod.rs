@@ -9,6 +9,8 @@
 //! How two libraries are compared, and how the result is bound at launch, live
 //! elsewhere.
 
+pub use gbm::Relocation;
 pub use pipeline::Pipeline;
 
+mod gbm;
 mod pipeline;

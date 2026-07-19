@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use crate::manifest::{AudioServer, EntryManifest};
+use crate::manifest::{AudioServer, Bind, EntryManifest};
 
 /// The result of comparing one architecture's libraries against the bundled
 /// rootfs: which host libraries were taken in the rootfs's place, and the one
@@ -135,41 +135,14 @@ impl CapturePool {
   }
 }
 
-/// What the audio post-pass left in the output tree, for the resolver to copy
-/// into the manifest. The audio work runs only after every architecture's
-/// libraries are settled, and most of it is conditional on the host: a redirect
-/// only when a sound server is running, a data tree only when the host has one.
-/// So each location it might produce is reported present-or-absent, and absent
-/// means that artefact didn't apply on this host, not that anything failed.
-///
-/// Alongside the locations is the one piece of state the pass discovered: which
-/// sound server the host session runs. That chose the redirect and the plugins to
-/// move, and it's recorded so the consumer and the read-only inspection act on the
-/// same identity without probing the host again.
+/// What the audio post-pass left in the output tree, for the resolver to fold
+/// into the manifest: the mounts its artefacts require, and the sound server
+/// that drove every choice — recorded so the consumer and the read-only
+/// inspection act on the same identity without probing the host again.
 pub struct AudioOutcome {
-  /// Where, beneath the output root, the ALSA default-device redirect was written
-  /// so a bundled application's ALSA client reaches the running sound server.
-  /// Absent when no sound server is running and ALSA can talk to the kernel
-  /// directly.
-  pub path_file_alsa_config: Option<String>,
-  /// The subdirectory, relative to each architecture's captured-library
-  /// directory, the ALSA bridge plugins were moved into so the loader finds them.
-  /// Absent when no such plugin was taken from the host.
-  pub path_dir_alsa_plugin: Option<String>,
-  /// The subdirectory, relative to each architecture's captured-library
-  /// directory, PipeWire's support plugins were moved into so its loader finds
-  /// them. Absent when no such plugin was taken from the host.
-  pub path_dir_spa_plugin: Option<String>,
-  /// Where, beneath the output root, the host's ALSA data tree was re-staged as
-  /// links back to the host. Absent when the host has no such tree.
-  pub path_dir_alsa_data: Option<String>,
-  /// Where, beneath the output root, the host's PipeWire client configuration was
-  /// re-staged as links back to the host. Absent when the host has no such tree.
-  pub path_dir_pipewire_data: Option<String>,
-  /// Where, beneath the output root, the host's SOF firmware audio topology was
-  /// re-staged as links back to the host. Absent on hardware with no such
-  /// firmware — typically any machine without an Intel audio DSP.
-  pub path_dir_alsa_topology: Option<String>,
+  /// The mounts the pass's artefacts require, in emission order — one entry
+  /// per produced artefact.
+  pub binds: Vec<Bind>,
   /// The sound server found running in the host's session. The choice that drove
   /// the redirect and plugin moves, kept so the consumer and the inspection
   /// reports share one answer rather than each re-probing the host.

@@ -17,12 +17,11 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 
 /// The whole-run summary of a capture: the one document the consumer reads to
-/// learn what host driver userspace to bind into the sandbox and where. Assembled
-/// at the end of a run by folding every step's results — the per-architecture GPU
-/// results, the Vulkan ICD rewrite, and the audio post-walk — into one
-/// serialisable shape. Most fields concern audio and are absent unless audio
-/// capture ran, so the record stays honest about which stacks a run touched: an
-/// absent field means "this stack wasn't captured", never "captured but empty".
+/// learn what host driver userspace to bind into the sandbox and where.
+/// Assembled at the end of a run by folding every step's results into one
+/// serialisable shape. The audio record is absent unless audio capture ran, so
+/// the document stays honest about which stacks a run touched: absence means
+/// "this stack wasn't captured", never "captured but empty".
 #[derive(Debug, Serialize)]
 pub struct Manifest {
   /// The wiring for every architecture the run captured, in capture order.
@@ -31,52 +30,44 @@ pub struct Manifest {
   /// one per architecture, and the consumer binds each so a process of any width
   /// finds its matching loader and libraries.
   pub archs: Vec<EntryManifest>,
-  /// Where, relative to the output root, the reissued Vulkan driver manifests
-  /// were written, for the consumer to mount over the sandbox's own. Empty when
-  /// nothing was reissued — no host driver manifest named a captured library — in
-  /// which case the bundled rootfs's own manifests are the right ones and stand
-  /// as they are.
-  pub path_dir_vulkan_icd: String,
-  /// Where, relative to the output root, the generated ALSA redirect was written.
-  /// Present only when audio capture ran and the host runs a real sound server;
-  /// absent for an audio-less run, and absent when the host has no sound server at
-  /// all (ALSA talks to the kernel directly, nothing to redirect).
+  /// Every mount the consumer must perform beyond the per-architecture
+  /// library directories, in emission order. An entry exists exactly when
+  /// its captured tree exists.
+  pub binds: Vec<Bind>,
+  /// The audio facts observed at capture time; absent marks a GPU-only run.
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_file_alsa_config: Option<String>,
-  /// The subdirectory, relative to each architecture's captured-library
-  /// directory, the ALSA bridge plugins were gathered into so the ALSA loader
-  /// finds them. Present only when audio capture ran and at least one such plugin
-  /// was taken from the host.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_dir_alsa_plugin: Option<String>,
-  /// The subdirectory, relative to each architecture's captured-library
-  /// directory, the captured PipeWire SPA support plugins were gathered into so
-  /// the SPA loader finds them. Present only when audio capture ran and at least
-  /// one such plugin was taken from the host.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_dir_spa_plugin: Option<String>,
-  /// Where, relative to the output root, the host's ALSA data tree was mirrored as
-  /// a symlink farm pointing back at the host. Present only when audio capture ran
-  /// and the host has such a tree.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_dir_alsa_data: Option<String>,
-  /// Where, relative to the output root, the host's PipeWire client configuration
-  /// tree was mirrored as a symlink farm pointing back at the host. Present only
-  /// when audio capture ran and the host has such a tree.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_dir_pipewire_data: Option<String>,
-  /// Where, relative to the output root, the host's SOF firmware topology was
-  /// mirrored as a symlink farm. Present only when the host has such a tree, which
-  /// is the exception — most desktop hardware doesn't use SOF — so this is absent
-  /// on most machines.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub path_dir_alsa_topology: Option<String>,
-  /// Which sound server the host ran when audio was captured. The consumer uses it
-  /// to apply server-specific behaviour without probing the host again, and
-  /// diagnostic reports show it. Present only when audio capture ran; absent marks
-  /// a GPU-only run.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub audio_server: Option<AudioServer>,
+  pub audio: Option<AudioInfo>,
+}
+
+/// One mount the consumer must perform: a captured tree — a directory or a
+/// single file — and every absolute sandbox path it must appear at.
+#[derive(Debug, Clone, Serialize)]
+pub struct Bind {
+  /// The capsule that must be enabled at launch for this mount to apply.
+  pub kind: BindKind,
+  /// The captured tree, relative to the output root.
+  pub path_rel_src: String,
+  /// Every sandbox destination to bind the tree at, most-preferred first —
+  /// one per directory a host build might search, since a single-valued
+  /// environment override can't serve two widths at once.
+  pub paths_dst: Vec<String>,
+}
+
+/// The capsule a bind belongs to, in the same vocabulary as the consumer's
+/// enable switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BindKind {
+  Gpu,
+  Audio,
+}
+
+/// The audio facts a capture observed, recorded so the consumer and the
+/// diagnostics act on the same answer without probing the host again.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct AudioInfo {
+  /// The sound server owning the host session.
+  pub server: AudioServer,
 }
 
 impl Manifest {
@@ -174,13 +165,48 @@ pub struct EntryManifest {
   /// bind can't be planted on a path whose parent is itself a symlink — only the
   /// resolved real-file location is a valid mount point.
   pub path_file_pt_interp_canonical: Option<String>,
-  /// The sandbox locations to bind the captured SPA plugin tree at, most-preferred
-  /// first. Per architecture, bound at every alias rather than steered by an
-  /// environment variable, since a single-valued variable can't serve binaries of
-  /// two widths at once.
-  pub paths_dir_spa_plugin_aliases: Vec<String>,
-  /// The sandbox locations to bind the captured ALSA bridge plugin tree at,
-  /// most-preferred first. Bound at every alias for the same multiarch reason as
-  /// the SPA aliases.
-  pub paths_dir_alsa_plugin_aliases: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Pins the serialized shape of the cross-repository contract: the consumer in
+  /// FlatImage parses exactly this JSON, and no test in either repository would
+  /// catch a drift — this is the executable statement of the producer's half.
+  #[test]
+  fn bind_and_audio_serialize_to_the_contract_shape() {
+    let bind = Bind {
+      kind: BindKind::Gpu,
+      path_rel_src: "lib/x86_64-linux-gnu/gbm".to_string(),
+      paths_dst: vec!["/usr/lib/x86_64-linux-gnu/gbm".to_string(), "/usr/lib/gbm".to_string()],
+    };
+    let json = serde_json::to_value(&bind).unwrap();
+    assert_eq!(
+      json,
+      serde_json::json!({
+        "kind": "gpu",
+        "path_rel_src": "lib/x86_64-linux-gnu/gbm",
+        "paths_dst": ["/usr/lib/x86_64-linux-gnu/gbm", "/usr/lib/gbm"]
+      })
+    );
+    let audio = AudioInfo {
+      server: AudioServer::Pipewire,
+    };
+    assert_eq!(serde_json::to_value(audio).unwrap(), serde_json::json!({ "server": "pipewire" }));
+  }
+
+  /// A GPU-only manifest must omit the audio record entirely — absence means
+  /// "audio wasn't captured", and the consumer relies on that distinction.
+  #[test]
+  fn manifest_without_audio_omits_the_audio_key() {
+    let manifest = Manifest {
+      archs: Vec::new(),
+      binds: Vec::new(),
+      audio: None,
+    };
+    let json = serde_json::to_value(&manifest).unwrap();
+    assert!(json.get("audio").is_none(), "GPU-only manifest must not carry an audio key");
+    assert!(json.get("binds").is_some(), "binds is always present, empty or not");
+  }
 }

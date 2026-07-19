@@ -25,13 +25,13 @@ use crate::shared_object::{EM_386, EM_AARCH64, EM_ARM, EM_X86_64, SharedObject};
 /// One supported architecture, reduced to the facts a capture needs to find and
 /// identify its userspace: where its libraries and loader live, and how to tell
 /// its ELF objects from other architectures'. Static reference data only — no
-/// per-run state — so the same value is shared by the walk, the capture, and the
-/// diagnostics.
+/// per-run state — so the same value is shared by the walk, the capture, the
+/// manifest entry, and the diagnostics.
 #[derive(Debug, Clone, Copy)]
 pub struct Arch {
   /// The multiarch tuple naming this architecture. Its public identity: what a
-  /// user types to request it, the captured-libraries subdirectory name, and what
-  /// the report shows it as.
+  /// user types to request it, the captured-libraries subdirectory name, and the
+  /// manifest key for its per-architecture entry.
   pub tuple: &'static str,
   /// The machine marking an ELF object for this architecture carries in its
   /// header. Used to disambiguate on distributions that put every
@@ -42,23 +42,23 @@ pub struct Arch {
   pub elf_machine: u16,
   /// The canonical path of this architecture's program loader — what the kernel
   /// opens to start a binary. The anchor for everything loader-related: it marks
-  /// which dependency is the loader rather than a library, and it's the first
-  /// place a rootfs is checked for evidence it runs this architecture.
+  /// which dependency is the loader rather than a library, it's where the host's
+  /// real loader is sought, and it's where the consumer binds a loader override
+  /// when the host C library was taken over the bundled one.
   pub pt_interp: &'static str,
   /// Other paths different distributions expose the same loader under, most
-  /// canonical first. There is no single agreed location, so a rootfs built by
-  /// one distribution names its loader at a path another never created, and
-  /// checking the canonical path alone would call a perfectly good root
-  /// unrunnable. Detection treats any of these as evidence the architecture runs.
+  /// canonical first. There is no single agreed location, so a binary built on
+  /// one distro may name its loader at a path another rootfs never created; an
+  /// override bound only at the canonical path would be missed. Detection treats
+  /// any of these as evidence the architecture runs, and the manifest carries
+  /// them so the consumer binds its override at every name.
   pub ld_linux_aliases: &'static [&'static str],
   /// Where this architecture's libraries are looked for beneath a root, most
   /// specific first. Distributions disagree — some give each architecture its
   /// own directory, some share one flat tree — so resolving a name means trying
   /// these in turn. The per-architecture directory comes before the shared one,
-  /// so a host with both yields the correct copy. The audio plugin
-  /// subdirectories are listed too, since the ALSA bridges and PipeWire support
-  /// plugins live below the flat library directory rather than in it. Used by the
-  /// dependency walk and the availability diagnostics.
+  /// so a host with both yields the correct copy. Used by the dependency walk
+  /// and the availability diagnostics.
   pub search_dirs: &'static [&'static str],
   /// Sandbox-side directories where the captured PipeWire SPA plugins for this
   /// architecture must appear. PipeWire's support library has its plugin
@@ -76,6 +76,13 @@ pub struct Arch {
   /// 32/64-bit runs, so the plugins are made present at every location, listed
   /// here. The 32-bit entry omits the flat shared path, same as the SPA list.
   pub alsa_plugin_dirs_aliases: &'static [&'static str],
+  /// Sandbox-side directories where the captured GBM backends for this
+  /// architecture must appear. libgbm dlopens its backend from a build-time
+  /// directory that varies by distribution and can't be redirected per
+  /// process, so the backends are made present at every location a host
+  /// build might expect. The 32-bit entry omits the flat shared path, same
+  /// as the SPA list.
+  pub gbm_backend_dirs_aliases: &'static [&'static str],
   /// The flag word `ldconfig` stamps on this architecture's entries in
   /// `ld.so.cache`: the libc kind in the low bits combined with the
   /// architecture marking above them (the `FLAG_*` constants restated in
@@ -88,7 +95,7 @@ pub struct Arch {
 /// Every architecture flatcapsule supports, one fixed entry each. The closed set
 /// it can resolve libraries and loaders for, and the authority every other step
 /// defers to: detection checks a rootfs against it, an explicit request is
-/// validated against it, and an unspecified run covers all of it. Adding an
+/// validated against it, and an unspecified run captures all of it. Adding an
 /// architecture means adding an entry here and nowhere else.
 pub const ALL: &[Arch] = &[
   Arch {
@@ -119,6 +126,9 @@ pub const ALL: &[Arch] = &[
       "usr/lib/pipewire-0.3/jack",
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
+      "usr/lib/x86_64-linux-gnu/gbm",
+      "usr/lib64/gbm",
+      "usr/lib/gbm",
     ],
     spa_plugin_dirs_aliases: &[
       "/usr/lib/x86_64-linux-gnu/spa-0.2",
@@ -130,6 +140,7 @@ pub const ALL: &[Arch] = &[
       "/usr/lib/alsa-lib",
       "/usr/lib64/alsa-lib",
     ],
+    gbm_backend_dirs_aliases: &["/usr/lib/x86_64-linux-gnu/gbm", "/usr/lib/gbm", "/usr/lib64/gbm"],
     ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_X8664_LIB64,
   },
   Arch {
@@ -159,9 +170,12 @@ pub const ALL: &[Arch] = &[
       "usr/lib/pipewire-0.3/jack",
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
+      "usr/lib/i386-linux-gnu/gbm",
+      "usr/lib32/gbm",
     ],
     spa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/spa-0.2", "/usr/lib32/spa-0.2"],
     alsa_plugin_dirs_aliases: &["/usr/lib/i386-linux-gnu/alsa-lib", "/usr/lib32/alsa-lib"],
+    gbm_backend_dirs_aliases: &["/usr/lib/i386-linux-gnu/gbm", "/usr/lib32/gbm"],
     // 32-bit x86 carries no architecture bits beside the libc kind.
     ld_cache_flags: FLAG_ELF_LIBC6,
   },
@@ -186,6 +200,8 @@ pub const ALL: &[Arch] = &[
       "usr/lib/pipewire-0.3/jack",
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
+      "usr/lib/aarch64-linux-gnu/gbm",
+      "usr/lib/gbm",
     ],
     spa_plugin_dirs_aliases: &[
       "/usr/lib/aarch64-linux-gnu/spa-0.2",
@@ -197,6 +213,7 @@ pub const ALL: &[Arch] = &[
       "/usr/lib/alsa-lib",
       "/usr/lib64/alsa-lib",
     ],
+    gbm_backend_dirs_aliases: &["/usr/lib/aarch64-linux-gnu/gbm", "/usr/lib/gbm", "/usr/lib64/gbm"],
     ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_AARCH64_LIB64,
   },
   Arch {
@@ -220,9 +237,12 @@ pub const ALL: &[Arch] = &[
       "usr/lib/pipewire-0.3/jack",
       "usr/lib/spa-0.2/support",
       "usr/lib/pulseaudio",
+      "usr/lib/arm-linux-gnueabihf/gbm",
+      "usr/lib/gbm",
     ],
     spa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/spa-0.2", "/usr/lib/spa-0.2"],
     alsa_plugin_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/alsa-lib", "/usr/lib/alsa-lib"],
+    gbm_backend_dirs_aliases: &["/usr/lib/arm-linux-gnueabihf/gbm", "/usr/lib/gbm"],
     ld_cache_flags: FLAG_ELF_LIBC6 | FLAG_ARM_LIBHF,
   },
 ];
@@ -292,9 +312,9 @@ impl Arch {
 
   /// Whether a name seen during the walk is this architecture's program loader
   /// rather than an ordinary library. The loader appears as a dependency like
-  /// any other but must not go into the captured-library tree, since it is not an
-  /// ordinary library the sandbox loader resolves by name. Telling it apart lets
-  /// the walk drop it from the closure.
+  /// any other but must not go into the captured-library tree — it's handled as
+  /// the matched-pair override the manifest records separately. Telling it apart
+  /// lets the walk drop it from the closure.
   pub fn is_runtime_linker(&self, soname: &str) -> bool {
     self.pt_interp.rsplit('/').next().is_some_and(|name| name == soname)
   }

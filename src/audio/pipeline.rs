@@ -19,11 +19,12 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 
+use crate::arch::Arch;
 use crate::env::Env;
 use crate::internal::tree_mirror::TreeMirror;
-use crate::manifest::AudioServer;
+use crate::manifest::{AudioServer, Bind, BindKind};
 use crate::outcome::{AudioOutcome, CapturePool};
 
 /// The redirect an ALSA client reads when the host session is owned by PipeWire.
@@ -76,10 +77,13 @@ struct PluginFamily {
   /// this family's loader searches — captured plugins are moved here so they're
   /// reachable, not just present.
   path_dir_loader: &'static str,
-  /// The family's location as the manifest records it for the consumer — a parent
-  /// of the loader directory for one family, the directory itself for the other,
-  /// since the consumer must bind what the loader's search is rooted at.
-  path_rel_manifest: &'static str,
+  /// The family's tree as the emitted bind mounts it — a parent of the loader
+  /// directory for one family, the directory itself for the other, since the
+  /// consumer must bind what the loader's search is rooted at.
+  path_rel_bind: &'static str,
+  /// The sandbox destinations this family's tree is bound at for one
+  /// architecture — every directory a host build might search.
+  dirs_aliases: fn(&Arch) -> &'static [&'static str],
 }
 
 impl PluginFamily {
@@ -89,7 +93,8 @@ impl PluginFamily {
   const ALSA_BRIDGE: PluginFamily = PluginFamily {
     soname_prefix: "libasound_module_",
     path_dir_loader: "alsa-lib",
-    path_rel_manifest: "alsa-lib",
+    path_rel_bind: "alsa-lib",
+    dirs_aliases: |arch| arch.alsa_plugin_dirs_aliases,
   };
 
   /// PipeWire's SPA plugins — the modular support pieces the server loads at
@@ -98,7 +103,8 @@ impl PluginFamily {
   const SPA_SUPPORT: PluginFamily = PluginFamily {
     soname_prefix: "libspa-",
     path_dir_loader: "spa-0.2/support",
-    path_rel_manifest: "spa-0.2",
+    path_rel_bind: "spa-0.2",
+    dirs_aliases: |arch| arch.spa_plugin_dirs_aliases,
   };
 
   /// Whether a captured soname belongs to this family — the shared
@@ -133,12 +139,7 @@ impl<'e> Pipeline<'e> {
       env,
       server,
       outcome: AudioOutcome {
-        path_file_alsa_config: None,
-        path_dir_alsa_plugin: None,
-        path_dir_spa_plugin: None,
-        path_dir_alsa_data: None,
-        path_dir_pipewire_data: None,
-        path_dir_alsa_topology: None,
+        binds: Vec::new(),
         audio_server: server,
       },
     }
@@ -148,47 +149,53 @@ impl<'e> Pipeline<'e> {
   /// capture's pooled record — the per-architecture results and the names of every
   /// taken library — because the arrangement touches only those: a plugin is moved
   /// only if it was captured, and the data and redirect work is driven by the
-  /// already-known server. Each step's emitted location is recorded as it
-  /// succeeds, and the whole is returned for the resolver to write into the
-  /// manifest. A step failure aborts the run with context; partial progress on
-  /// disk is harmless because every step is safe to repeat.
+  /// already-known server. Each step states the mounts its artefacts require, and
+  /// the collected whole is returned for the resolver to write into the manifest.
+  /// A step failure aborts the run with context; partial progress on disk is
+  /// harmless because every step is safe to repeat.
   pub fn run(mut self, captured: &CapturePool) -> Result<AudioOutcome> {
-    self.outcome.path_dir_alsa_plugin = self
-      .relocate_plugins(captured, &PluginFamily::ALSA_BRIDGE)
-      .context("relocating ALSA bridge plugins")?;
-    self.outcome.path_dir_spa_plugin = self
-      .relocate_plugins(captured, &PluginFamily::SPA_SUPPORT)
-      .context("relocating SPA support plugins")?;
-    self.outcome.path_file_alsa_config = self.write_conf().context("writing alsa.conf.d redirect")?;
-    self.outcome.path_dir_alsa_data = self
-      .mirror_data("usr/share/alsa", "share/alsa")
-      .context("mirroring /usr/share/alsa")?;
-    self.outcome.path_dir_pipewire_data = self
-      .mirror_data("usr/share/pipewire", "share/pipewire")
-      .context("mirroring /usr/share/pipewire")?;
-    self.outcome.path_dir_alsa_topology = self.mirror_topology().context("mirroring SOF firmware topology")?;
+    let mut binds: Vec<Bind> = Vec::new();
+    binds.extend(
+      self
+        .relocate_plugins(captured, &PluginFamily::ALSA_BRIDGE)
+        .context("relocating ALSA bridge plugins")?,
+    );
+    binds.extend(
+      self
+        .relocate_plugins(captured, &PluginFamily::SPA_SUPPORT)
+        .context("relocating SPA support plugins")?,
+    );
+    binds.extend(self.write_conf().context("writing alsa.conf.d redirect")?);
+    binds.extend(
+      self
+        .mirror_data("usr/share/alsa", "share/alsa", "/usr/share/alsa")
+        .context("mirroring /usr/share/alsa")?,
+    );
+    binds.extend(
+      self
+        .mirror_data("usr/share/pipewire", "share/pipewire", "/usr/share/pipewire")
+        .context("mirroring /usr/share/pipewire")?,
+    );
+    binds.extend(self.mirror_topology().context("mirroring SOF firmware topology")?);
+    self.outcome.binds = binds;
     Ok(self.outcome)
   }
 
   /// Capture leaves every taken library side by side in one flat directory per
-  /// architecture, but a plugin loader doesn't look there — it searches a specific
-  /// subdirectory it owns. This moves one family's plugins out of the flat
-  /// directory into where their loader will find them, so a captured plugin is
-  /// reachable, not just present. The caller names the family, and the family's own
-  /// facts — membership test, loader subdirectory, manifest name — drive the move,
-  /// so the same logic handles both the ALSA bridges and the SPA support plugins.
+  /// architecture, but a plugin loader doesn't look there — it searches a
+  /// specific subdirectory it owns. This moves one family's plugins to where
+  /// their loader will find them, and emits one mount per architecture that
+  /// had any, destined for that architecture's alias directories.
   ///
   /// A plugin sought but never resolved on a given architecture — common on a
   /// mixed-architecture host where the secondary architecture's plugins aren't
   /// installed — is skipped silently, matching the walk's tolerance for absent
-  /// entry points. The location reported for the manifest differs from where the
-  /// plugins land, since for one family the consumer must bind a parent of the
-  /// loader's directory, not the directory itself. It's reported only when at least
-  /// one plugin was moved, so an empty family leaves nothing to bind.
-  fn relocate_plugins(&self, captured: &CapturePool, family: &PluginFamily) -> Result<Option<String>> {
-    let mut count_relocated: usize = 0;
+  /// entry points.
+  fn relocate_plugins(&self, captured: &CapturePool, family: &PluginFamily) -> Result<Vec<Bind>> {
+    let mut binds: Vec<Bind> = Vec::new();
     for arch in &captured.archs {
       let path_dir_lib_arch = self.env.path_dir_out.join(&arch.path_dir_lib);
+      let mut count_relocated: usize = 0;
       for soname in &captured.sonames {
         if !family.matches(soname) {
           continue;
@@ -209,17 +216,29 @@ impl<'e> Pipeline<'e> {
           .with_context(|| format!("relocating {} → {}", path_link_src.display(), path_link_dst.display()))?;
         count_relocated += 1;
       }
+      if count_relocated == 0 {
+        continue;
+      }
+      let arch_ref = Arch::by_tuple(&arch.tuple)
+        .ok_or_else(|| anyhow!("captured entry names unknown architecture tuple '{}'", arch.tuple))?;
+      binds.push(Bind {
+        kind: BindKind::Audio,
+        path_rel_src: format!("{}/{}", arch.path_dir_lib, family.path_rel_bind),
+        paths_dst: (family.dirs_aliases)(arch_ref).iter().map(|s| s.to_string()).collect(),
+      });
     }
-    Ok((count_relocated > 0).then(|| family.path_rel_manifest.to_string()))
+    Ok(binds)
   }
 
   /// Writes the config drop-in that makes an unaware ALSA client open the host's
   /// sound server instead of raw hardware. The body and filename follow from which
   /// server owns the host session, settled when the arrangement began. A host with
   /// no modern sound server needs no steering — plain ALSA already works — so
-  /// nothing is written and the absence is reported, leaving no stray directory.
-  /// The location reported is what the manifest records for the consumer to bind.
-  fn write_conf(&self) -> Result<Option<String>> {
+  /// nothing is written and nothing is emitted, leaving no stray directory. The
+  /// emitted mount places the file at the same path inside the sandbox, so any
+  /// other drop-ins the rootfs ships beside it survive — a directory mount would
+  /// mask them.
+  fn write_conf(&self) -> Result<Option<Bind>> {
     let (str_filename, str_content) = match self.server {
       AudioServer::Pipewire => ("99-pipewire-default.conf", TEMPLATE_CONF_PIPEWIRE),
       AudioServer::Pulseaudio => ("50-pulseaudio.conf", TEMPLATE_CONF_PULSEAUDIO),
@@ -230,7 +249,11 @@ impl<'e> Pipeline<'e> {
     fs::create_dir_all(&path_dir_confd).with_context(|| format!("creating {}", path_dir_confd.display()))?;
     let path_file_conf = path_dir_confd.join(str_filename);
     fs::write(&path_file_conf, str_content).with_context(|| format!("writing {}", path_file_conf.display()))?;
-    Ok(Some(format!("{}/{}", path_dir_confd_rel, str_filename)))
+    Ok(Some(Bind {
+      kind: BindKind::Audio,
+      path_rel_src: format!("{}/{}", path_dir_confd_rel, str_filename),
+      paths_dst: vec![format!("/{}/{}", path_dir_confd_rel, str_filename)],
+    }))
   }
 
   /// Makes one of the host's audio data trees reachable inside the sandbox without
@@ -238,9 +261,10 @@ impl<'e> Pipeline<'e> {
   /// runtime, and those files live only on the host; this reproduces the tree's
   /// shape under the output as links pointing back at the originals through the
   /// host-bind location, so the data stays current and unduplicated. When the host
-  /// has no such tree, nothing is made reachable and the absence is reported. The
-  /// location reported is what the manifest records for the consumer.
-  fn mirror_data(&self, src_rel: &str, dst_rel: &str) -> Result<Option<String>> {
+  /// has no such tree, nothing is made reachable and nothing is emitted. The
+  /// emitted mount places the mirrored tree at `dst_abs`, the fixed sandbox path
+  /// the captured libraries read the tree from.
+  fn mirror_data(&self, src_rel: &str, dst_rel: &str, dst_abs: &str) -> Result<Option<Bind>> {
     let path_dir_src = self.env.path_dir_host.join(src_rel);
     if !path_dir_src.is_dir() {
       return Ok(None);
@@ -248,7 +272,11 @@ impl<'e> Pipeline<'e> {
     let path_dir_dst = self.env.path_dir_out.join(dst_rel);
     let target_prefix = self.env.target_in_sandbox(Path::new(src_rel));
     TreeMirror::mirror(&path_dir_src, &path_dir_dst, &target_prefix)?;
-    Ok(Some(dst_rel.to_string()))
+    Ok(Some(Bind {
+      kind: BindKind::Audio,
+      path_rel_src: dst_rel.to_string(),
+      paths_dst: vec![dst_abs.to_string()],
+    }))
   }
 
   /// Makes the host's audio firmware topology reachable inside the sandbox, for the
@@ -257,9 +285,10 @@ impl<'e> Pipeline<'e> {
   /// it's reproduced as links pointing back at the host through the host-bind
   /// location, not copied. The host keeps this in either of two places depending on
   /// whether its system directories are merged, so both are tried and the first
-  /// that exists is used. Most machines have no such DSP, so finding neither is the
-  /// ordinary case and is reported as nothing to mirror, not a fault.
-  fn mirror_topology(&self) -> Result<Option<String>> {
+  /// that exists is used; the emitted mount lands at the merged-layout path either
+  /// way, which is where the sandbox's libraries look. Most machines have no such
+  /// DSP, so finding neither is the ordinary case and emits nothing, not a fault.
+  fn mirror_topology(&self) -> Result<Option<Bind>> {
     let candidates = ["usr/lib/firmware/intel/sof-tplg", "lib/firmware/intel/sof-tplg"];
     for candidate in candidates {
       let path_dir_src = self.env.path_dir_host.join(candidate);
@@ -269,7 +298,11 @@ impl<'e> Pipeline<'e> {
       let path_dir_dst = self.env.path_dir_out.join("lib/firmware/intel/sof-tplg");
       let target_prefix = self.env.target_in_sandbox(Path::new(candidate));
       TreeMirror::mirror(&path_dir_src, &path_dir_dst, &target_prefix)?;
-      return Ok(Some("lib/firmware/intel/sof-tplg".to_string()));
+      return Ok(Some(Bind {
+        kind: BindKind::Audio,
+        path_rel_src: "lib/firmware/intel/sof-tplg".to_string(),
+        paths_dst: vec!["/usr/lib/firmware/intel/sof-tplg".to_string()],
+      }));
     }
     Ok(None)
   }
@@ -290,12 +323,7 @@ mod tests {
       env,
       server,
       outcome: AudioOutcome {
-        path_file_alsa_config: None,
-        path_dir_alsa_plugin: None,
-        path_dir_spa_plugin: None,
-        path_dir_alsa_data: None,
-        path_dir_pipewire_data: None,
-        path_dir_alsa_topology: None,
+        binds: Vec::new(),
         audio_server: server,
       },
     }
@@ -305,10 +333,13 @@ mod tests {
   fn write_conf_pipewire_emits_99_pipewire_default() {
     let tmp = TempDir::new().expect("tempdir");
     let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
-    let outcome = pipeline_for(&env, AudioServer::Pipewire)
+    let bind = pipeline_for(&env, AudioServer::Pipewire)
       .write_conf()
-      .expect("write_conf Pipewire");
-    assert_eq!(outcome.as_deref(), Some("etc/alsa/conf.d/99-pipewire-default.conf"));
+      .expect("write_conf Pipewire")
+      .expect("PipeWire host must emit a redirect bind");
+    assert_eq!(bind.kind, BindKind::Audio);
+    assert_eq!(bind.path_rel_src, "etc/alsa/conf.d/99-pipewire-default.conf");
+    assert_eq!(bind.paths_dst, vec!["/etc/alsa/conf.d/99-pipewire-default.conf".to_string()]);
     let str_content = fs::read_to_string(tmp.path().join("etc/alsa/conf.d/99-pipewire-default.conf")).expect("read");
     assert!(str_content.contains("type pipewire"), "PipeWire template must contain 'type pipewire'");
   }
@@ -317,10 +348,12 @@ mod tests {
   fn write_conf_pulseaudio_emits_50_pulseaudio() {
     let tmp = TempDir::new().expect("tempdir");
     let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
-    let outcome = pipeline_for(&env, AudioServer::Pulseaudio)
+    let bind = pipeline_for(&env, AudioServer::Pulseaudio)
       .write_conf()
-      .expect("write_conf Pulseaudio");
-    assert_eq!(outcome.as_deref(), Some("etc/alsa/conf.d/50-pulseaudio.conf"));
+      .expect("write_conf Pulseaudio")
+      .expect("PulseAudio host must emit a redirect bind");
+    assert_eq!(bind.path_rel_src, "etc/alsa/conf.d/50-pulseaudio.conf");
+    assert_eq!(bind.paths_dst, vec!["/etc/alsa/conf.d/50-pulseaudio.conf".to_string()]);
     let str_content = fs::read_to_string(tmp.path().join("etc/alsa/conf.d/50-pulseaudio.conf")).expect("read");
     assert!(str_content.contains("type pulse"), "PulseAudio template must contain 'type pulse'");
   }
@@ -329,10 +362,10 @@ mod tests {
   fn write_conf_alsa_only_writes_nothing() {
     let tmp = TempDir::new().expect("tempdir");
     let env = Env::from_paths(tmp.path(), tmp.path(), "/run/host", tmp.path()).unwrap();
-    let outcome = pipeline_for(&env, AudioServer::AlsaOnly)
+    let bind = pipeline_for(&env, AudioServer::AlsaOnly)
       .write_conf()
       .expect("write_conf AlsaOnly");
-    assert_eq!(outcome, None);
+    assert!(bind.is_none(), "alsa-only must emit no redirect bind");
     assert!(!tmp.path().join("etc/alsa/conf.d").exists(), "alsa-only must not create conf.d");
   }
 
@@ -344,10 +377,12 @@ mod tests {
     fs::create_dir_all(&path_dir_ucm).unwrap();
     fs::write(path_dir_ucm.join("HiFi.conf"), b"# stub").unwrap();
     let env = Env::from_paths(tmp_host.path(), tmp_host.path(), "/run/host", tmp_out.path()).unwrap();
-    let outcome = pipeline_for(&env, AudioServer::AlsaOnly)
-      .mirror_data("usr/share/alsa", "share/alsa")
-      .expect("mirror_data");
-    assert_eq!(outcome.as_deref(), Some("share/alsa"));
+    let bind = pipeline_for(&env, AudioServer::AlsaOnly)
+      .mirror_data("usr/share/alsa", "share/alsa", "/usr/share/alsa")
+      .expect("mirror_data")
+      .expect("present host tree must emit a bind");
+    assert_eq!(bind.path_rel_src, "share/alsa");
+    assert_eq!(bind.paths_dst, vec!["/usr/share/alsa".to_string()]);
     let target = fs::read_link(tmp_out.path().join("share/alsa/ucm2/example/HiFi.conf")).expect("read_link");
     assert_eq!(
       target.to_string_lossy(),
@@ -361,9 +396,9 @@ mod tests {
     let tmp_host = TempDir::new().expect("host tempdir");
     let tmp_out = TempDir::new().expect("out tempdir");
     let env = Env::from_paths(tmp_host.path(), tmp_host.path(), "/run/host", tmp_out.path()).unwrap();
-    let outcome = pipeline_for(&env, AudioServer::AlsaOnly)
-      .mirror_data("usr/share/alsa", "share/alsa")
+    let bind = pipeline_for(&env, AudioServer::AlsaOnly)
+      .mirror_data("usr/share/alsa", "share/alsa", "/usr/share/alsa")
       .expect("mirror_data absent");
-    assert_eq!(outcome, None);
+    assert!(bind.is_none(), "absent host tree must emit no bind");
   }
 }

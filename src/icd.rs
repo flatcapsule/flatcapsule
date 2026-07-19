@@ -24,6 +24,7 @@ use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 
 use crate::env::Env;
+use crate::manifest::{Bind, BindKind};
 use crate::outcome::CapturePool;
 
 /// Reissues the host's Vulkan driver manifests. Binds the one piece of context
@@ -46,7 +47,7 @@ impl<'e> IcdRewriter<'e> {
   }
 
   /// Reissues every host driver manifest that points at a captured library, and
-  /// reports where the reissued directory sits relative to the output root.
+  /// states the mount that puts the reissued directory over the sandbox's own.
   ///
   /// The set of taken libraries (across every architecture) is the only input: a
   /// manifest is reissued exactly when its driver library is in that set. Each
@@ -55,7 +56,7 @@ impl<'e> IcdRewriter<'e> {
   /// captured copy.
   ///
   /// Emitting nothing is meaningful, not a failure: no host driver pointed at a
-  /// captured library, so no location is reported and the bundled root's own
+  /// captured library, so no mount is stated and the bundled root's own
   /// manifests stay in place.
   ///
   /// Runs in two phases — decide, then commit. Every manifest worth reissuing is
@@ -63,13 +64,12 @@ impl<'e> IcdRewriter<'e> {
   /// created and each reissued form written. This leaves no empty directory behind
   /// for a run that touches nothing, without the writing step tracking whether it
   /// acted first.
-  pub(crate) fn run(&self, captured: &CapturePool) -> Result<Option<String>> {
+  pub(crate) fn run(&self, captured: &CapturePool) -> Result<Option<Bind>> {
     let rewrites = self.rewrites_collect(captured)?;
     if rewrites.is_empty() {
       return Ok(None);
     }
-    let path_rel_icds_out = "etc/vulkan/icd.d";
-    let path_dir_icds_out = self.env.path_dir_out.join(path_rel_icds_out);
+    let path_dir_icds_out = self.env.path_dir_out.join("etc/vulkan/icd.d");
     fs::create_dir_all(&path_dir_icds_out)
       .with_context(|| format!("create_dir_all {}", path_dir_icds_out.display()))?;
     for (name_file, rewritten) in &rewrites {
@@ -78,7 +78,11 @@ impl<'e> IcdRewriter<'e> {
         .with_context(|| format!("serializing rewritten {}", path_file_icd_out.display()))?;
       fs::write(&path_file_icd_out, &bytes_out).with_context(|| format!("writing {}", path_file_icd_out.display()))?;
     }
-    Ok(Some(path_rel_icds_out.to_string()))
+    Ok(Some(Bind {
+      kind: BindKind::Gpu,
+      path_rel_src: "etc/vulkan/icd.d".to_string(),
+      paths_dst: vec!["/etc/vulkan/icd.d".to_string()],
+    }))
   }
 
   /// Gathers every (filename, reissued manifest) pair to commit, in host scan

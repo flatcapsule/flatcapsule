@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use crate::arch::Arch;
 use crate::env::Env;
 use crate::icd;
-use crate::manifest::Manifest;
+use crate::manifest::{AudioInfo, Bind, Manifest};
 use crate::outcome::{AudioOutcome, CapturePool};
 use crate::seeds::{Kind, KindSet};
 
@@ -33,12 +33,9 @@ pub struct Resolver<'e> {
   /// Results collected so far: one per-architecture capture pass is folded in
   /// as it completes.
   captured: CapturePool,
-  /// Where, relative to the output root, the reissued Vulkan driver manifests
-  /// were written, folded in when that step completes.
-  path_dir_vulkan_icd: String,
-  /// What the audio pass produced: the emitted config, plugin, and mirror
-  /// locations plus the detected sound server. None when audio was not
-  /// captured.
+  /// The manifest's bind list, folded in as each step completes.
+  binds: Vec<Bind>,
+  /// What the audio pass produced. None when audio was not captured.
   audio_outcome: Option<AudioOutcome>,
 }
 
@@ -60,20 +57,21 @@ impl<'e> Resolver<'e> {
       seeds,
       arches,
       captured: CapturePool::new(),
-      path_dir_vulkan_icd: String::new(),
+      binds: Vec::new(),
       audio_outcome: None,
     })
   }
 
   /// Runs the whole capture: capture host libraries for every architecture
   /// first (the later steps need to know what was taken), then rewrite the
-  /// Vulkan ICDs and capture audio when those kinds were requested, then write
-  /// the manifest. Any step's error aborts the run, so no manifest is written
-  /// for a partial capture.
+  /// Vulkan ICDs and arrange the GBM backends and capture audio when those
+  /// kinds were requested, then write the manifest. Any step's error aborts
+  /// the run, so no manifest is written for a partial capture.
   pub fn run(&mut self) -> Result<()> {
     self.capture_closure()?;
     if self.kinds.wants(Kind::Gpu) {
       self.rewrite_icds()?;
+      self.relocate_gbm()?;
     }
     if self.kinds.wants(Kind::Audio) {
       self.capture_audio()?;
@@ -117,49 +115,57 @@ impl<'e> Resolver<'e> {
   }
 
   /// Rewrites the host's Vulkan ICD manifests for the captured drivers and
-  /// records where they were written. Runs after every architecture is
+  /// folds the resulting mount into `binds`. Runs after every architecture is
   /// captured because it acts on the full set of taken libraries. See `icd`
   /// for the rewrite itself.
   fn rewrite_icds(&mut self) -> Result<()> {
-    self.path_dir_vulkan_icd = icd::IcdRewriter::new(self.env)
+    let bind = icd::IcdRewriter::new(self.env)
       .run(&self.captured)
-      .context("ICD rewrite")?
-      .unwrap_or_default();
+      .context("ICD rewrite")?;
+    self.binds.extend(bind);
+    Ok(())
+  }
+
+  /// Arranges the captured GBM backends and folds the resulting mounts into
+  /// `binds`. Runs after every architecture is captured because whether a
+  /// backend ships depends on what each architecture took. See
+  /// `gpu::Relocation` for the arrangement itself.
+  fn relocate_gbm(&mut self) -> Result<()> {
+    let binds = crate::gpu::Relocation::new(self.env)
+      .run(&self.captured)
+      .context("GBM backend relocation")?;
+    self.binds.extend(binds);
     Ok(())
   }
 
   /// Captures the audio stack: relocates the bridge plugins, points ALSA at the
   /// host's sound server, and mirrors the audio data and firmware trees.
   /// Capturing the client libraries alone is not enough — those extra pieces
-  /// are what let an unmodified client reach the host's audio. Stores the
-  /// result (including the detected sound server) in `audio_outcome`. See
-  /// `audio` for the steps.
+  /// are what let an unmodified client reach the host's audio. Folds the
+  /// pass's mounts into `binds` and keeps the detected server for the
+  /// manifest's audio record. See `audio` for the steps.
   fn capture_audio(&mut self) -> Result<()> {
     let outcome = crate::audio::Pipeline::new(self.env)
       .run(&self.captured)
       .context("audio pipeline")?;
     eprintln!("flatcapsule: audio: detected server = {:?}", outcome.audio_server);
+    self.binds.extend(outcome.binds.iter().cloned());
     self.audio_outcome = Some(outcome);
     Ok(())
   }
 
-  /// Assembles the manifest from everything collected — per-architecture
-  /// entries, the ICD directory, and the audio locations and detected server —
-  /// and writes it under the output dir. Audio fields are set only when audio
-  /// was captured. This is the producer side of the manifest contract: it
-  /// records what was captured and where, not how to bind it.
+  /// Assembles the manifest from everything collected and writes it under the
+  /// output dir. The audio record is set only when audio was captured. This
+  /// is the producer side of the manifest contract: it states what was
+  /// captured and every mount it requires, not how a mount is performed.
   fn write_manifest(&self) -> Result<()> {
-    let audio = self.audio_outcome.as_ref();
     let top = Manifest {
       archs: self.captured.archs.clone(),
-      path_dir_vulkan_icd: self.path_dir_vulkan_icd.clone(),
-      path_file_alsa_config: audio.and_then(|a| a.path_file_alsa_config.clone()),
-      path_dir_alsa_plugin: audio.and_then(|a| a.path_dir_alsa_plugin.clone()),
-      path_dir_spa_plugin: audio.and_then(|a| a.path_dir_spa_plugin.clone()),
-      path_dir_alsa_data: audio.and_then(|a| a.path_dir_alsa_data.clone()),
-      path_dir_pipewire_data: audio.and_then(|a| a.path_dir_pipewire_data.clone()),
-      path_dir_alsa_topology: audio.and_then(|a| a.path_dir_alsa_topology.clone()),
-      audio_server: audio.map(|a| a.audio_server),
+      binds: self.binds.clone(),
+      audio: self
+        .audio_outcome
+        .as_ref()
+        .map(|a| AudioInfo { server: a.audio_server }),
     };
     top.write(&self.env.path_dir_out)?;
     eprintln!("flatcapsule: wrote manifest to {}", self.env.path_dir_out.join("manifest.json").display());

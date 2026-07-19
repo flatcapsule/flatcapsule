@@ -77,8 +77,6 @@ impl<'e> Pipeline<'e> {
       path_file_pt_interp: arch.pt_interp.to_string(),
       paths_file_pt_interp_aliases: arch.ld_linux_aliases.iter().map(|s| s.to_string()).collect(),
       path_file_pt_interp_canonical: pair.map(|p| p.path_file_rootfs),
-      paths_dir_spa_plugin_aliases: arch.spa_plugin_dirs_aliases.iter().map(|s| s.to_string()).collect(),
-      paths_dir_alsa_plugin_aliases: arch.alsa_plugin_dirs_aliases.iter().map(|s| s.to_string()).collect(),
     };
     Ok(GpuOutcome {
       entry,
