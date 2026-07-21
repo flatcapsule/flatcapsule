@@ -23,11 +23,11 @@ use crate::manifest::{AudioServer, Bind, EntryManifest};
 /// both in one record keeps the decision and its consequence together, so a step
 /// can't act on the libraries while overlooking the loader obligation they imply.
 pub struct CaptureOutcome {
-  /// Every library taken from the host in this architecture's pass, under the
-  /// loader-visible name its symlink was emitted with. Those names are the key
-  /// the rest of the run uses — the set folded across architectures to decide
-  /// which Vulkan loaders and audio plugins still point at the host.
-  pub captured: Vec<String>,
+  /// Every library taken from the host in this architecture's pass, one record
+  /// each. Their names are the key the rest of the run uses — the set folded
+  /// across architectures to decide which Vulkan loaders and audio plugins still
+  /// point at the host.
+  pub captured: Vec<LibCaptured>,
   /// Whether the host's C library was the one taken. The pivot the whole glibc
   /// family turns on, and the trigger for overriding the program loader: when
   /// true the bundled loader can't be trusted, since a process it starts against
@@ -39,6 +39,25 @@ pub struct CaptureOutcome {
   /// whenever the C library was not taken, since then the rootfs loader and its
   /// directories stay in place.
   pub aliases_preserved: Vec<String>,
+}
+
+/// One library taken from the host, recorded as the name the loader will search
+/// for and where, inside the sandbox, that name should resolve. One stands behind
+/// every symlink the capture leaves in a per-architecture library directory.
+///
+/// The name is what the rest of the run uses — the key saying a Vulkan loader
+/// manifest must be rewritten, or a captured plugin moved where its host expects
+/// it. The destination already carries the host-bind prefix, since it's the value
+/// written into the symlink that points back across that boundary to the host's
+/// real file.
+pub struct LibCaptured {
+  /// The library's loader-visible name — the name its symlink was emitted under
+  /// and the name every later step matches it by.
+  pub soname: String,
+  /// Where the emitted symlink points: a destination already carrying the
+  /// host-bind prefix, so following it from inside the sandbox lands on the host's
+  /// real library file.
+  pub target_in_sandbox: String,
 }
 
 /// The matched loader override one architecture's pass settled on: the host's
@@ -71,11 +90,10 @@ pub struct GpuOutcome {
   /// manifest's per-architecture section unchanged — the tuple, its
   /// captured-library directory, and the loader-override paths the consumer needs.
   pub entry: EntryManifest,
-  /// What this architecture took from the host, under the loader-visible names
-  /// its symlinks were emitted with. The resolver doesn't pass this on; it folds
-  /// the names into the cross-architecture set that later steers Vulkan
-  /// loader-manifest rewriting.
-  pub libs_captured: Vec<String>,
+  /// What this architecture took from the host. The resolver doesn't pass this
+  /// on; it folds the names into the cross-architecture set that later steers
+  /// Vulkan loader-manifest rewriting.
+  pub libs_captured: Vec<LibCaptured>,
   /// How many rootfs alias names the pass preserved beside the captured
   /// libraries (see `alias`). Diagnostic only — the consumer binds the whole
   /// captured-library directory either way — surfaced so the run's narration
@@ -124,7 +142,9 @@ impl CapturePool {
   /// single place the pooling rule lives, so no stage restates how an
   /// architecture's results enter the whole-run record.
   pub fn absorb(&mut self, outcome: GpuOutcome) {
-    self.sonames.extend(outcome.libs_captured);
+    self
+      .sonames
+      .extend(outcome.libs_captured.into_iter().map(|lib| lib.soname));
     self.archs.push(outcome.entry);
   }
 
