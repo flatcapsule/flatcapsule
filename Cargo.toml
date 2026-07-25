@@ -24,3 +24,14 @@ serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+# panic=abort eliminates the dependency on libgcc_s.so.1 (Rust's default
+# unwinder pulls in glibc/libgcc unwinding support). Combined with
+# +crt-static in the Dockerfile, the resulting binary is fully self-contained
+# and runs on any glibc or non-glibc host without an interpreter dependency.
+panic = "abort"
