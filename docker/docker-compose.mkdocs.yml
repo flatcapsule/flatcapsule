@@ -1,0 +1,42 @@
+services:
+  flatcapsule-mkdocs:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.mkdocs
+      args:
+        - FLATCAPSULE_REPO_URL
+        - FLATCAPSULE_RELEASE_URL
+        - FLATROOT_RELEASE_URL
+    env_file: .env.mkdocs
+    volumes:
+      - mkdocs-site:/flatcapsule/site
+  flatcapsule-mkdocs-serve:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.mkdocs
+      args:
+        - FLATCAPSULE_REPO_URL
+        - FLATCAPSULE_RELEASE_URL
+        - FLATROOT_RELEASE_URL
+    env_file: .env.mkdocs
+    # pymdownx.snippets resolves `base_path: ['docs']` relative to the
+    # process cwd, not the config file. Without this, --8<-- includes
+    # silently fail at serve time and abbr/glossary tooltips disappear.
+    working_dir: /flatcapsule/docs/mkdocs
+    entrypoint:
+      - /flatcapsule/docs/mkdocs/env/bin/mkdocs
+    command:
+      - serve
+      - --dev-addr=0.0.0.0:8333
+      - --config-file=/flatcapsule/docs/mkdocs/mkdocs.yml
+      - --livereload
+    ports:
+      - "${MKDOCS_PORT:-8333}:8333"
+    volumes:
+      - ../docs/mkdocs/docs:/flatcapsule/docs/mkdocs/docs
+      - ../docs/mkdocs/mkdocs.yml:/flatcapsule/docs/mkdocs/mkdocs.yml
+      - ../docs/mkdocs/main.py:/flatcapsule/docs/mkdocs/main.py
+      - ../README.md:/flatcapsule/README.md
+
+volumes:
+  mkdocs-site:
