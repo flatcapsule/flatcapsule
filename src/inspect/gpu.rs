@@ -81,14 +81,14 @@ impl AnalyzeCard {
     };
 
     AnalyzeCard {
-      archs,
-      device_id: format!("0x{:04x}", card.device_id),
-      driver_version,
-      kernel_driver: card.kernel_driver.clone(),
       path: card.path.to_string_lossy().into_owned(),
-      userspace: card.userspace.label().to_string(),
+      kernel_driver: card.kernel_driver.clone(),
       vendor_id: format!("0x{:04x}", card.vendor_id),
       vendor_name: card.vendor_name.to_string(),
+      device_id: format!("0x{:04x}", card.device_id),
+      userspace: card.userspace.label().to_string(),
+      driver_version,
+      archs,
     }
   }
 }
@@ -113,9 +113,9 @@ pub struct EntryAnalyzeCard {
 impl From<ArchAvailability> for EntryAnalyzeCard {
   fn from(avail: ArchAvailability) -> EntryAnalyzeCard {
     EntryAnalyzeCard {
-      missing: avail.missing,
-      present: avail.present,
       tuple: avail.tuple,
+      present: avail.present,
+      missing: avail.missing,
     }
   }
 }

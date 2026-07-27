@@ -3,6 +3,12 @@ site_dir: "site"
 
 nav:
   - Overview: index.md
+  - Architecture:
+      - Spec:
+          - Overview: architecture/spec/index.md
+          - Generating a Capsule: architecture/spec/generate.md
+          - Analyzing the GPU Stack: architecture/spec/analyze-gpu.md
+          - Analyzing the Audio Stack: architecture/spec/analyze-audio.md
 
 markdown_extensions:
   - pymdownx.superfences:

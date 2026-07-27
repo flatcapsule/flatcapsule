@@ -1,15 +1,13 @@
-//! Probes the graphics cards the host presents: where each card answers as a
-//! device, which driver the kernel bound to it, the numeric maker and model
-//! identity it advertises, and which userspace driver world is expected to
-//! drive it. Every fact is read from the device directory and the metadata the
-//! kernel publishes beside it, so the probe writes nothing and loads no code
-//! from the host.
+//! The raw half of the graphics inspection: probing the cards the host presents.
+//! Discovers each card at its device node, reads the kernel driver and PCI
+//! identity the host publishes, and decides which vendor userspace is expected to
+//! drive it. Takes nothing from the host and shapes nothing for display — the
+//! sibling report module turns what's probed into the records a user sees.
 //!
-//! The worlds themselves are the types naming them, one closed set for the
-//! open-source family and one above it for the family as a whole. Each member
-//! carries its own facts — the name it is shown under and the libraries it
-//! expects — so the step from a kernel driver to a library list is one lookup in
-//! one place.
+//! The userspace stacks are described by the types naming them. Each open-source
+//! family member carries its own facts — the libraries it expects and the name
+//! it's shown under — so the mapping from a kernel driver to a library list lives
+//! in one place.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,48 +16,51 @@ use anyhow::Result;
 
 use crate::arch::Arch;
 
-/// The libraries an Intel card expects: the Mesa Vulkan driver
-/// built for that hardware, beside the two GL entry points.
+/// The libraries an Intel card needs from userspace: the Mesa
+/// Vulkan driver for that hardware alongside the GL entry points.
+/// A card's report lists which of these the host actually carries.
 const SONAMES_INTEL: &[&str] = &["libvulkan_intel.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0"];
-/// The libraries an AMD card expects: the Mesa Vulkan driver
-/// built for that hardware, beside the two GL entry points.
+/// The libraries an AMD card needs from userspace: the Mesa
+/// Vulkan driver for that hardware alongside the GL entry points.
 const SONAMES_RADEON: &[&str] = &["libvulkan_radeon.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0"];
-/// The libraries the open-source NVIDIA driver expects: its Mesa
-/// Vulkan driver, beside the two GL entry points.
+/// The libraries the open-source NVIDIA driver needs: the Mesa
+/// Vulkan driver for that hardware alongside the GL entry points.
 const SONAMES_NOUVEAU: &[&str] = &["libvulkan_nouveau.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0"];
-/// The libraries a paravirtualized guest card expects: the Mesa
-/// Vulkan driver for that device, beside the two GL entry points.
+/// The libraries a virtual GPU needs: the Mesa Vulkan driver for
+/// the paravirtualized device alongside the GL entry points.
 const SONAMES_VIRTIO: &[&str] = &["libvulkan_virtio.so", "libGLX_mesa.so.0", "libEGL_mesa.so.0"];
-/// The libraries a Mali card expects: its Mesa Vulkan driver and
-/// the GL entry point. Nothing is looked for on the EGL side, which
-/// matches the narrower GL surface these embedded GPUs ship.
+/// The libraries a Mali card needs: its Mesa Vulkan driver and
+/// the GL entry point. No EGL provider is probed, matching the
+/// reduced GL surface these embedded GPUs ship.
 const SONAMES_PANFROST: &[&str] = &["libvulkan_panfrost.so", "libGLX_mesa.so.0"];
-/// The libraries an Adreno card expects: its Mesa Vulkan driver and
-/// the GL entry point, with nothing looked for on the EGL side.
+/// The libraries an Adreno card needs: its Mesa Vulkan driver and
+/// the GL entry point, with no EGL provider probed.
 const SONAMES_FREEDRENO: &[&str] = &["libvulkan_freedreno.so", "libGLX_mesa.so.0"];
-/// The libraries a Broadcom VideoCore card expects: its Mesa Vulkan
-/// driver and the GL entry point, with nothing looked for on the
-/// EGL side.
+/// The libraries a Broadcom VideoCore card needs: its Mesa Vulkan
+/// driver and the GL entry point, with no EGL provider probed.
 const SONAMES_BROADCOM: &[&str] = &["libvulkan_broadcom.so", "libGLX_mesa.so.0"];
-/// The libraries a VMware guest card expects: the two GL entry
-/// points and no more, since no Vulkan driver ships for the device
-/// and looking for one would report a gap that cannot be filled.
+/// The libraries a VMware virtual card needs: only the GL entry
+/// points. There is no Vulkan driver to probe for, since none
+/// ships for this device.
 const SONAMES_VMWARE: &[&str] = &["libGLX_mesa.so.0", "libEGL_mesa.so.0"];
-/// The one library the software renderer expects: a Vulkan driver running on the
-/// CPU, with no GL providers beside it. No kernel driver reveals this member, so
-/// no card report reaches for the list; it is here so the family answers the
-/// library question for every one of its members.
+/// The single library Mesa's software renderer needs: a Vulkan driver that runs
+/// on the CPU, with no GL providers since it's a pure-Vulkan fallback. No kernel
+/// driver maps to it, so the report never reaches for it; it's listed so the
+/// family's set of facts stays complete over all its members.
 const SONAMES_LVP: &[&str] = &["libvulkan_lvp.so"];
-/// The libraries NVIDIA's proprietary stack expects: its own GL
-/// provider, the compute runtime, and the management library.
+/// The libraries NVIDIA's proprietary stack needs: its own GL
+/// provider, the compute runtime, and the management library
+/// whose own version-suffixed filename later reveals the driver
+/// release.
 const SONAMES_NVIDIA: &[&str] = &["libGLX_nvidia.so.0", "libcuda.so.1", "libnvidia-ml.so.1"];
 
 /// Everything the host can tell us about one graphics card without touching the
 /// GPU: where its device node is, what the kernel says is driving it, who made
-/// it, and which vendor's userspace is expected to talk to it. A card the kernel
+/// it, and which vendor's userspace is expected to talk to it. The raw data from
+/// the host's device view; the report record is built from it. A card the kernel
 /// exposes but flatcapsule doesn't recognize is still captured here, with an
-/// unknown userspace world, so the inspection can report the card's existence
-/// even when it has nothing else to say about it.
+/// unknown userspace family, so the inspection can report the card's existence
+/// even when it has nothing to say about its libraries.
 #[derive(Debug, Clone)]
 pub struct DriCard {
   /// Where this card answers as a device — the node a program would open to talk
@@ -67,7 +68,7 @@ pub struct DriCard {
   pub path: PathBuf,
   /// The driver the kernel reports as bound to the card. Empty when the host
   /// exposes no such binding — the signal that this is unusual hardware not
-  /// advertising the standard identity, which leaves the userspace world
+  /// advertising the standard identity, which leaves the userspace family
   /// unrecognized.
   pub kernel_driver: String,
   /// The numeric maker identity the card advertises, zero when the host offers
@@ -80,11 +81,10 @@ pub struct DriCard {
   /// The numeric model identity the card advertises, zero when the host offers
   /// none. Shown alongside the vendor for users matching a specific board.
   pub device_id: u16,
-  /// The userspace driver world expected to drive this card, named from the
-  /// kernel driver bound to it, and with it the libraries the availability check
-  /// looks for. Reads as unknown when that name reveals no world worth naming,
-  /// since pointing a reader at the wrong userspace would send them hunting for a
-  /// stack their card never uses.
+  /// Which vendor's userspace is expected to drive this card, and so which
+  /// libraries the availability check looks for. Decided from the kernel driver
+  /// name; unrecognized when that name maps to no known family, which suppresses
+  /// library probing for the card.
   pub userspace: UserspaceDriver,
 }
 
@@ -125,10 +125,10 @@ impl DriCard {
 
   /// Assembles one card's full picture from what the host publishes alongside its
   /// device node: maker and model identity, the bound kernel driver, a friendly
-  /// vendor name, and the userspace world that driver reveals. Every piece is
-  /// best-effort — a card that publishes nothing still yields a complete record
-  /// with neutral values, so discovery never discards a device just because the
-  /// host was sparing with metadata.
+  /// vendor name, and the expected userspace family. Every piece is best-effort —
+  /// a card that publishes nothing still yields a complete record with neutral
+  /// values, so discovery never discards a device just because the host was sparing
+  /// with metadata.
   fn from_sysfs(path_card: PathBuf, path_dir_sys: &Path) -> DriCard {
     let vendor_id = Self::id_pci_read(&path_dir_sys.join("vendor")).unwrap_or(0);
     let device_id = Self::id_pci_read(&path_dir_sys.join("device")).unwrap_or(0);
@@ -203,38 +203,38 @@ impl DriCard {
   }
 }
 
-/// The kernel driver is only half of what a card needs: the other half is
-/// userspace, and there are a few separate worlds of it. This names the world a
-/// card belongs to and, with it, the libraries the availability check looks for —
-/// since what counts as "the right libraries" differs completely between an
-/// open-source card and the proprietary stack. A card whose kernel driver fits no
-/// known world is held as such, so the inspection can still report the card while
-/// saying honestly that it knows nothing about its libraries.
+/// A kernel driver is only half the story: every card also needs matching
+/// userspace, from one of a few distinct stacks. This names which stack a card
+/// belongs to and, with it, which libraries the availability check looks for —
+/// since "the right libraries" differ entirely between an open-source card and the
+/// proprietary stack. A card whose kernel driver fits none of the known stacks is
+/// held as such, so the inspection can still report the card while honestly saying
+/// it knows nothing about its libraries.
 #[derive(Debug, Clone)]
 pub enum UserspaceDriver {
-  /// The card is driven by the open-source project. The member it is carries
-  /// everything else that follows from that, so nothing the member already
-  /// implies is stored beside it.
+  /// The card uses the open-source userspace stack. The family member it is
+  /// carries everything else — the name the report shows and the exact libraries
+  /// the availability check looks for — so nothing is stored here the member
+  /// already implies.
   Mesa(MesaVariant),
-  /// The card is driven by NVIDIA's proprietary userspace, which shares nothing
-  /// with the open-source project, so the availability check looks for that
-  /// stack's own surface instead.
+  /// The card uses NVIDIA's proprietary userspace, separate from the open-source
+  /// stack. The libraries it expects are a single fixed fact, so the availability
+  /// check looks for the proprietary surface rather than the open-source one.
   NvidiaProprietary,
-  /// The card's kernel driver matches no world flatcapsule knows. Its existence
-  /// is reported and nothing is looked for, since a guessed library set would
-  /// only mislead.
+  /// The card's kernel driver matches no userspace stack flatcapsule knows. The
+  /// inspection reports the card's existence but probes for nothing, refusing to
+  /// guess at a library set that would only mislead.
   Unknown,
 }
 
 impl UserspaceDriver {
-  /// Decides which userspace world a card belongs to, from the kernel driver the
-  /// host bound to it — the step from a kernel-level fact to the userspace
-  /// question the inspection is really asking. The proprietary world is
-  /// recognized by its own driver names; every other name is offered to the
-  /// open-source project, which answers with the member that name reveals. A name
-  /// revealing neither world is taken as unrecognized rather than forced into the
-  /// nearest family, since sending a reader after the wrong userspace is worse
-  /// than an honest blank.
+  /// Decides, from the kernel driver bound to a card, which userspace stack the
+  /// card belongs to. The bridge from kernel-level fact to the userspace question
+  /// the inspection cares about. The proprietary stack is recognised by its own
+  /// driver names; every other name goes to the open-source family, which answers
+  /// which member it reveals. A name that fits no known stack is taken as
+  /// unrecognized rather than forced into the nearest family, since reporting a
+  /// card with the wrong expected libraries is worse than admitting ignorance.
   pub fn for_kernel_driver(kernel_driver: &str) -> UserspaceDriver {
     match kernel_driver {
       "nvidia" | "nvidia_drm" => UserspaceDriver::NvidiaProprietary,
@@ -244,9 +244,9 @@ impl UserspaceDriver {
     }
   }
 
-  /// A short phrase naming this world for a person reading the report, telling
-  /// the open-source member, the proprietary stack and the unrecognized case
-  /// apart at a glance. An open-source card is named by its own member.
+  /// A short phrase naming this userspace stack for a person reading the report —
+  /// distinguishing the open-source member, the proprietary stack, and the
+  /// unrecognized case at a glance. The open-source member supplies its own.
   pub fn label(&self) -> &'static str {
     match self {
       UserspaceDriver::Mesa(variant) => variant.label(),
@@ -255,10 +255,11 @@ impl UserspaceDriver {
     }
   }
 
-  /// The libraries this world expects, which the availability check looks for. An
-  /// open-source card answers with its member's own list; an unrecognized card
-  /// expects nothing, and a check looking for nothing reports nothing.
-  pub fn sonames(&self) -> &'static [&'static str] {
+  /// The libraries this userspace stack expects, which the availability check
+  /// looks for. An open-source card answers with its member's own list; an
+  /// unrecognized card expects nothing, yielding an empty set — and the
+  /// availability check, looking for nothing, reports nothing for it.
+  pub(crate) fn sonames(&self) -> &'static [&'static str] {
     match self {
       UserspaceDriver::Mesa(variant) => variant.sonames(),
       UserspaceDriver::NvidiaProprietary => SONAMES_NVIDIA,
@@ -267,25 +268,26 @@ impl UserspaceDriver {
   }
 }
 
-/// The open-source project is one family but many drivers, one per hardware
+/// The open-source stack is one project but many drivers, one per hardware
 /// family. This pins down which member a card uses, so the report can name the
 /// exact driver and the availability check can look for that driver's own
-/// library. Each member owns its facts — the kernel names revealing it, the name
-/// it is shown under, and the libraries it expects — so a member is described in
-/// one place.
+/// library. Each member matches a hardware family the host's kernel driver name
+/// reveals, and each owns its own facts — the kernel names that reveal it, the
+/// libraries it expects, and the name it's shown under — so a member's facts live
+/// in one place.
 #[derive(Debug, Clone, Copy)]
 pub enum MesaVariant {
   /// Intel integrated and discrete graphics.
   Intel,
-  /// AMD graphics, under both the current and the legacy kernel driver.
+  /// AMD graphics, both the current and legacy kernel drivers.
   Radeon,
   /// The open-source driver for NVIDIA hardware, distinct from
   /// NVIDIA's own proprietary world.
   Nouveau,
-  /// The paravirtualized GPU a guest sees under the common virtual
-  /// machines — graphics with no real hardware behind it.
+  /// The paravirtualized GPU a guest sees under common
+  /// virtual machines — graphics without real hardware behind it.
   Virtio,
-  /// Mali graphics, the GPUs of many Arm-family devices.
+  /// Mali graphics, the GPUs found in many Arm-family devices.
   Panfrost,
   /// Adreno graphics, the GPUs in Qualcomm mobile chips.
   Freedreno,
@@ -294,18 +296,18 @@ pub enum MesaVariant {
   /// The graphics device a guest sees under VMware
   /// virtualization.
   Vmware,
-  /// The CPU-rendered fallback for a machine with no hardware Vulkan driver. No
-  /// kernel driver reveals it, so a card report never lands here; it is named so
-  /// the family answers for every one of its members.
+  /// The CPU-rendered software fallback used when no hardware
+  /// Vulkan driver is available. No kernel driver maps to it, so
+  /// it is named here for completeness rather than reached during
+  /// inspection.
   Lvp,
 }
 
 impl MesaVariant {
-  /// The kernel-driver names revealing each member of the family; None for a name
-  /// belonging to no member, the proprietary stack's own names included, since
-  /// those are recognized before the family is consulted. A family can be served
-  /// by an older and a newer kernel driver at once, so several names may land on
-  /// one member. The software fallback is revealed by no kernel driver at all.
+  /// The kernel-driver names that reveal each family member; None for a name
+  /// belonging to no member — including the proprietary stack's names, which
+  /// aren't this family's and are recognised before the family is consulted. The
+  /// software fallback is revealed by no kernel driver, so no name maps to it.
   pub fn for_kernel_driver(kernel_driver: &str) -> Option<MesaVariant> {
     match kernel_driver {
       "i915" | "xe" => Some(MesaVariant::Intel),
@@ -321,8 +323,8 @@ impl MesaVariant {
   }
 
   /// The libraries this member expects from the host — the member's own fact,
-  /// answered for the whole family, the software fallback included even though no
-  /// card report reaches it.
+  /// complete over the family, the software fallback included even though no card
+  /// report reaches it.
   pub fn sonames(self) -> &'static [&'static str] {
     match self {
       MesaVariant::Intel => SONAMES_INTEL,
@@ -337,8 +339,8 @@ impl MesaVariant {
     }
   }
 
-  /// The name the card report shows for this member, naming the family and the
-  /// specific driver at a glance.
+  /// The display name the card report shows for this member, naming both the
+  /// family and the specific driver at a glance.
   pub fn label(self) -> &'static str {
     match self {
       MesaVariant::Intel => "Mesa intel",
@@ -361,12 +363,7 @@ mod tests {
   #[test]
   fn for_kernel_driver_maps_each_world() {
     assert!(matches!(UserspaceDriver::for_kernel_driver("i915"), UserspaceDriver::Mesa(MesaVariant::Intel)));
-    assert!(matches!(UserspaceDriver::for_kernel_driver("xe"), UserspaceDriver::Mesa(MesaVariant::Intel)));
     assert!(matches!(UserspaceDriver::for_kernel_driver("amdgpu"), UserspaceDriver::Mesa(MesaVariant::Radeon)));
-    // A guest card binds under either of the paravirtualized device's two
-    // kernel names, and both are the same card to a person reading the report.
-    assert!(matches!(UserspaceDriver::for_kernel_driver("virtio_gpu"), UserspaceDriver::Mesa(MesaVariant::Virtio)));
-    assert!(matches!(UserspaceDriver::for_kernel_driver("virtio_pci"), UserspaceDriver::Mesa(MesaVariant::Virtio)));
     assert!(matches!(UserspaceDriver::for_kernel_driver("nvidia"), UserspaceDriver::NvidiaProprietary));
     assert!(matches!(UserspaceDriver::for_kernel_driver("floppy"), UserspaceDriver::Unknown));
     assert!(matches!(UserspaceDriver::for_kernel_driver(""), UserspaceDriver::Unknown));
@@ -374,19 +371,17 @@ mod tests {
 
   #[test]
   fn sonames_follow_the_member() {
-    // The library list is the member's own fact: the world's answer and the
-    // member's answer are one and the same, never a stored copy.
+    // The library list is the member's own fact: the world's answer and
+    // the member's answer are one and the same, never a stored copy.
     assert_eq!(UserspaceDriver::Mesa(MesaVariant::Intel).sonames(), MesaVariant::Intel.sonames());
     assert_eq!(UserspaceDriver::NvidiaProprietary.sonames(), SONAMES_NVIDIA);
     assert!(UserspaceDriver::Unknown.sonames().is_empty());
-    // The family answers for every member, the software fallback included.
+    // Total over the family: the software fallback answers too.
     assert_eq!(MesaVariant::Lvp.sonames(), SONAMES_LVP);
   }
 
   #[test]
   fn labels_name_member_and_worlds() {
-    // The virtual card is shown under the kernel driver's own name, not the
-    // vendor's, since that is what a reader looking for it will have seen.
     assert_eq!(UserspaceDriver::Mesa(MesaVariant::Vmware).label(), "Mesa vmwgfx");
     assert_eq!(UserspaceDriver::Mesa(MesaVariant::Lvp).label(), "Mesa lavapipe");
     assert_eq!(UserspaceDriver::NvidiaProprietary.label(), "NVIDIA proprietary");

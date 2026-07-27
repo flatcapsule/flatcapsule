@@ -6,7 +6,7 @@
 //! claims each, and whether the matching userspace libraries exist for the
 //! architectures in play — and for sound, which server runs and whether its
 //! client libraries exist. This looks at the host exactly as a capture would but
-//! takes nothing: nothing is written, and no inspected code is loaded or run. The
+//! takes nothing: no symlinks, no config, no captured code loaded or run. The
 //! result is reported and discarded.
 //!
 //! Probe and report are kept apart: the device module reads the cards the host
@@ -16,6 +16,9 @@
 //! reports need — lives apart from both. Rendering belongs to none of them: a
 //! report reduces to a generic value tree and is presented by the internal tier's
 //! dual-form renderer.
+//!
+//! Reachable only through the `analyze gpu` and `analyze audio` subcommands;
+//! nothing in the capture pipeline depends on it.
 
 pub mod audio;
 pub mod availability;
