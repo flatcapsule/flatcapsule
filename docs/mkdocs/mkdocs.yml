@@ -4,6 +4,7 @@ site_dir: "site"
 nav:
   - Overview: index.md
   - Architecture:
+      - Packages: architecture/packages.md
       - Spec:
           - Overview: architecture/spec/index.md
           - Generating a Capsule: architecture/spec/generate.md
