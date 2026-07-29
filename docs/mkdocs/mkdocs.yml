@@ -10,6 +10,12 @@ nav:
           - Generating a Capsule: architecture/spec/generate.md
           - Analyzing the GPU Stack: architecture/spec/analyze-gpu.md
           - Analyzing the Audio Stack: architecture/spec/analyze-audio.md
+      - Audio:
+          - Overview: architecture/audio/index.md
+          - ALSA: architecture/audio/alsa.md
+          - PulseAudio: architecture/audio/pulseaudio.md
+          - PipeWire: architecture/audio/pipewire.md
+          - Firmware topology (SOF): architecture/audio/firmware.md
 
 markdown_extensions:
   - pymdownx.superfences:
