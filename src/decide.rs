@@ -23,7 +23,7 @@ use crate::policy::VersionFilter;
 /// to this one choice, because the capture can only do one of two things with a
 /// library. The capture reads this per library: it gates whether a host-pointing
 /// symlink is created, and the answer for the C library in particular is the
-/// hinge the whole glibc family turns on.
+/// hinge the whole glibc family and the loader override turn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
   /// Keep the bundled copy. Nothing is captured: no symlink is created, and in

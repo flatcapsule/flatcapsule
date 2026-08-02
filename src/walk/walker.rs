@@ -34,8 +34,8 @@ impl<'e> Walker<'e> {
   /// Primes a walk for one architecture from the given entry-point libraries —
   /// the seeds that name a stack's userspace surface but that nothing in the
   /// closure formally depends on, so they'd never be reached on their own. Each
-  /// seed is queued once, since a repeated one would only be re-examined. Does
-  /// not run the walk; only readies it.
+  /// seed is queued once: the GPU and audio seed lists overlap, and a duplicate
+  /// would be re-examined needlessly. Does not run the walk; only readies it.
   pub fn new(env: ArchEnv<'e>, seeds: &[&str]) -> Self {
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut visited_sonames: HashSet<String> = HashSet::new();
@@ -58,10 +58,10 @@ impl<'e> Walker<'e> {
   /// file it resolved to. Names that resolve to no file — an optional dependency
   /// the host lacks — are skipped silently, since a missing optional library is
   /// normal. Two kinds of name are dropped before any disk lookup: the
-  /// kernel-supplied pseudo-libraries that back no file, and the program loader,
-  /// which is not a library the sandbox loader resolves by name. Returns the raw
-  /// inventory the capture then compares against the bundled rootfs library by
-  /// library.
+  /// kernel-supplied pseudo-libraries that back no file, and the host's program
+  /// loader, which travels separately as a matched pair with the C library.
+  /// Returns the raw inventory the capture then compares against the bundled
+  /// rootfs library by library.
   pub fn run(mut self) -> Result<Vec<Entry>> {
     while let Some(soname) = self.queue.pop_front() {
       if Self::is_vdso(&soname) || self.env.arch.is_runtime_linker(&soname) {

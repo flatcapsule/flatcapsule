@@ -3,6 +3,15 @@ site_dir: "site"
 
 nav:
   - Overview: index.md
+  - Explanation:
+      - Overview: explanation/index.md
+      - Seed Assembly: explanation/seed-assembly.md
+      - Discovering the closure: explanation/discovering-the-closure.md
+      - The per-library model: explanation/per-library-model.md
+      - The comparison pipeline: explanation/comparison-pipeline.md
+      - The glibc constraint: explanation/glibc-constraint.md
+      - The Vulkan ICD gap: explanation/vulkan-icd-gap.md
+      - The resolver-consumer contract: explanation/resolver-consumer-contract.md
   - Architecture:
       - Packages: architecture/packages.md
       - Spec:

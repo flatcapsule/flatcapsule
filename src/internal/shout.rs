@@ -10,7 +10,8 @@
 //! VERBATIM SHARED FILE — keep byte-identical with the sibling copy. Both live at
 //!   flatroot/flatroot/src/internal/shout.rs
 //!   flatcapsule/flatcapsule/src/internal/shout.rs
-//! A change to one must be mirrored to the other.
+//! A change to one must be mirrored to the other (the same cross-project sync
+//! invariant as flatcapsule `manifest.rs` <-> flatimage `db/capsule.hpp`).
 
 use std::io::Write;
 
