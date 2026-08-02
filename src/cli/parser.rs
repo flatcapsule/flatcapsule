@@ -27,8 +27,9 @@ pub struct Cli {
 /// the moment the command line is parsed.
 #[derive(Subcommand)]
 pub enum Cmd {
-  /// Capture the host's GPU userspace into per-arch symlink trees. The only
-  /// operation that writes output.
+  /// Capture the host's GPU and audio userspace into per-arch symlink trees,
+  /// generated config, mirrored data, and a manifest. The only operation that
+  /// writes output.
   Generate(GenerateArgs),
   /// Inspect the host read-only — what a capture would find — without a rootfs
   /// or writing anything. Pick the GPU or audio side.
@@ -90,17 +91,18 @@ pub struct AnalyzeAudioArgs {
 }
 
 /// Arguments for a capture. From these the run context is built and the capture
-/// choices are set: which architectures and which stacks. States which rootfs
-/// those are read off (`rootfs`), where to write (`out`), and where the captured
-/// libraries will be found inside the sandbox (`host_prefix`).
+/// choices are set: which architectures and which stacks. States what to compare
+/// against (`rootfs`), where to write (`out`), and where the captured libraries
+/// will be found inside the sandbox (`host_prefix`).
 #[derive(clap::Args)]
 pub struct GenerateArgs {
-  /// The application's bundled rootfs (read-only). The architectures to capture
-  /// for are read off the program loaders this tree carries.
+  /// The application's bundled rootfs to compare against (read-only). Each host
+  /// library is weighed against this tree's copy.
   #[arg(value_name = "ROOTFS")]
   pub rootfs: PathBuf,
 
-  /// Output directory for the per-arch symlink trees.
+  /// Output directory for the per-arch symlink trees, generated config, mirrored
+  /// data, and the manifest.
   #[arg(value_name = "OUT")]
   pub out: PathBuf,
 

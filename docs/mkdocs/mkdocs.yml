@@ -3,6 +3,8 @@ site_dir: "site"
 
 nav:
   - Overview: index.md
+  - Reference:
+      - CLI: reference/cli.md
   - Explanation:
       - Overview: explanation/index.md
       - Seed Assembly: explanation/seed-assembly.md
