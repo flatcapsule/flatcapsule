@@ -3,6 +3,9 @@ site_dir: "site"
 
 nav:
   - Overview: index.md
+  - Tutorials:
+      - Run vkcube with the GPU Capsule: tutorial/run-vkcube.md
+      - Run Firefox with the Audio Capsule: tutorial/run-firefox.md
   - Reference:
       - CLI: reference/cli.md
   - Explanation:
