@@ -30,6 +30,18 @@ nav:
           - PulseAudio: architecture/audio/pulseaudio.md
           - PipeWire: architecture/audio/pipewire.md
           - Firmware topology (SOF): architecture/audio/firmware.md
+  - Appendix:
+      - Portability: appendix/portability.md
+      - Bundle formats:
+          - AppImage: appendix/bundle-formats/appimage.md
+          - Flatpak: appendix/bundle-formats/flatpak.md
+          - Snap: appendix/bundle-formats/snap.md
+      - Linux primitives:
+          - The dynamic linker: appendix/linux-primitives/dynamic-linker.md
+          - Mount namespaces: appendix/linux-primitives/mount-namespaces.md
+          - User namespaces: appendix/linux-primitives/user-namespaces.md
+      - Libraries:
+          - Video Stack: appendix/libraries/video-stack.md
 
 markdown_extensions:
   - pymdownx.superfences:
