@@ -21,6 +21,7 @@ use crate::decide::Verdict;
 use crate::env::ArchEnv;
 use crate::outcome::{CaptureOutcome, LibCaptured};
 use crate::policy::{GlibcFamily, VersionFilter};
+use crate::seeds::Seed;
 use crate::walk::Entry;
 use crate::walk::walker::Walker;
 
@@ -160,7 +161,8 @@ impl<'e> Capture<'e> {
   /// — reusing the GPU/audio walk — and classifies every library found. The walk
   /// drops any relative the host lacks, so none needs a presence check first.
   fn capture_relative_closure(&mut self) -> Result<()> {
-    let closure = Walker::new(self.env, GlibcFamily::relatives()).run()?;
+    let seeds: Vec<Seed> = GlibcFamily::relatives().iter().copied().map(Seed::Exact).collect();
+    let closure = Walker::new(self.env, &seeds).run()?;
     for entry in &closure {
       self.classify_relative_entry(entry)?;
     }

@@ -7,6 +7,21 @@
 //! (GPU and audio kept apart so asking for one doesn't drag in the other). The
 //! lists are vendor-neutral where the host's vendor library is pulled in
 //! transitively, and explicit wherever the host loads a library by bare name.
+//! A seed may also be a glob over the host's file names; the walk expands it.
+
+/// One starting point for a stack's walk: an exact soname or a glob over the
+/// names a host may carry.
+///
+/// The variant makes the difference explicit. A glob is parsed by the walk and
+/// expanded against this architecture's host search locations; an exact name is
+/// queued as written. No consumer infers a pattern from the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Seed {
+  /// A library with one stable soname.
+  Exact(&'static str),
+  /// A file-name glob, such as `*libnvidia*`.
+  Glob(&'static str),
+}
 
 /// The vendor-neutral GPU entry points an application links against by
 /// convention: the public OpenGL, EGL, Vulkan-loader, video-acceleration, and
@@ -77,6 +92,11 @@ pub const VULKAN_ICDS_MESA: &[&str] = &[
 /// is named outright. `dri_gbm.so` serves every Mesa-driven GPU;
 /// `nvidia-drm_gbm.so` is the proprietary NVIDIA driver's.
 pub const GBM_BACKENDS: &[&str] = &["dri_gbm.so", "nvidia-drm_gbm.so"];
+
+/// The NVIDIA families a host loads by bare name whose members vary by release.
+/// Each entry is a glob parsed by the walk; the exact list below holds the names
+/// outside the family.
+pub const GPU_NVIDIA_GLOBS: &[&str] = &["*libnvidia*"];
 
 /// NVIDIA's application-facing libraries, for a host running the proprietary
 /// driver: its own OpenGL and Vulkan, the compute and video stacks (CUDA,
@@ -197,40 +217,41 @@ pub enum Kind {
 }
 
 impl Kind {
-  /// The seed libraries for this stack — the host library names that start its
-  /// walk. GPU gathers the vendor-neutral surface plus the Mesa and NVIDIA
-  /// pieces the walk can't reach by reference; audio gathers the client
+  /// The seed starting points for this stack — the exact names and globs its
+  /// walk begins from. GPU gathers the vendor-neutral surface plus the Mesa and
+  /// NVIDIA pieces the walk can't reach by reference; audio gathers the client
   /// libraries plus their bridges and support plugins. The single place a stack
   /// is translated into where its walk starts.
-  pub fn seeds(self) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
+  pub fn seeds(self) -> Vec<Seed> {
+    let mut out: Vec<Seed> = Vec::new();
     match self {
       Kind::Gpu => {
-        out.extend_from_slice(GPU_VENDOR_NEUTRAL);
-        out.extend_from_slice(VULKAN_ICDS_MESA);
-        out.extend_from_slice(GBM_BACKENDS);
-        out.extend_from_slice(GPU_NVIDIA_PUBLIC);
+        out.extend(GPU_VENDOR_NEUTRAL.iter().copied().map(Seed::Exact));
+        out.extend(VULKAN_ICDS_MESA.iter().copied().map(Seed::Exact));
+        out.extend(GBM_BACKENDS.iter().copied().map(Seed::Exact));
+        out.extend(GPU_NVIDIA_GLOBS.iter().copied().map(Seed::Glob));
+        out.extend(GPU_NVIDIA_PUBLIC.iter().copied().map(Seed::Exact));
       }
       Kind::Audio => {
-        out.extend_from_slice(AUDIO_CLIENT_LIBS);
-        out.extend_from_slice(SPA_SUPPORT_PLUGINS);
-        out.extend_from_slice(ALSA_BRIDGE_PLUGINS);
+        out.extend(AUDIO_CLIENT_LIBS.iter().copied().map(Seed::Exact));
+        out.extend(SPA_SUPPORT_PLUGINS.iter().copied().map(Seed::Exact));
+        out.extend(ALSA_BRIDGE_PLUGINS.iter().copied().map(Seed::Exact));
       }
     }
     out
   }
 
-  /// Merges several stacks' seed lists into one, each library named at most
-  /// once, keeping first-seen order. Lets a multi-stack run cover every closure
-  /// with one walk instead of repeating work where the stacks overlap.
-  pub fn union(kinds: &[Kind]) -> Vec<&'static str> {
+  /// Merges several stacks' seed lists into one, each seed named at most once,
+  /// keeping first-seen order. Lets a multi-stack run cover every closure with
+  /// one walk instead of repeating work where the stacks overlap.
+  pub fn union(kinds: &[Kind]) -> Vec<Seed> {
     use std::collections::HashSet;
-    let mut seen: HashSet<&'static str> = HashSet::new();
-    let mut out: Vec<&'static str> = Vec::new();
+    let mut seen: HashSet<Seed> = HashSet::new();
+    let mut out: Vec<Seed> = Vec::new();
     for kind in kinds {
-      for soname in kind.seeds() {
-        if seen.insert(soname) {
-          out.push(soname);
+      for seed in kind.seeds() {
+        if seen.insert(seed) {
+          out.push(seed);
         }
       }
     }
@@ -285,10 +306,10 @@ impl KindSet {
     self.0.contains(&kind)
   }
 
-  /// The merged seed list for everything this set covers: the libraries every
-  /// per-architecture walk starts from, each named at most once even where the
-  /// stacks overlap.
-  pub fn seeds(&self) -> Vec<&'static str> {
+  /// The merged seed list for everything this set covers: the exact names and
+  /// globs every per-architecture walk starts from, each named at most once even
+  /// where the stacks overlap.
+  pub fn seeds(&self) -> Vec<Seed> {
     Kind::union(&self.0)
   }
 
@@ -306,23 +327,32 @@ mod tests {
   #[test]
   fn audio_all_contains_pulse_and_alsa_clients() {
     let seeds = Kind::Audio.seeds();
-    assert!(seeds.contains(&"libpulse.so.0"), "audio_all missing libpulse.so.0");
-    assert!(seeds.contains(&"libasound.so.2"), "audio_all missing libasound.so.2");
-    assert!(seeds.contains(&"libpipewire-0.3.so.0"), "audio_all missing libpipewire-0.3.so.0");
+    assert!(seeds.contains(&Seed::Exact("libpulse.so.0")), "audio_all missing libpulse.so.0");
+    assert!(seeds.contains(&Seed::Exact("libasound.so.2")), "audio_all missing libasound.so.2");
+    assert!(
+      seeds.contains(&Seed::Exact("libpipewire-0.3.so.0")),
+      "audio_all missing libpipewire-0.3.so.0"
+    );
   }
 
   #[test]
   fn audio_all_contains_alsa_bridge_plugins() {
     let seeds = Kind::Audio.seeds();
-    assert!(seeds.contains(&"libasound_module_pcm_pipewire.so"), "audio_all missing the PipeWire ALSA bridge plugin");
-    assert!(seeds.contains(&"libasound_module_pcm_pulse.so"), "audio_all missing the PulseAudio ALSA bridge plugin");
+    assert!(
+      seeds.contains(&Seed::Exact("libasound_module_pcm_pipewire.so")),
+      "audio_all missing the PipeWire ALSA bridge plugin"
+    );
+    assert!(
+      seeds.contains(&Seed::Exact("libasound_module_pcm_pulse.so")),
+      "audio_all missing the PulseAudio ALSA bridge plugin"
+    );
   }
 
   #[test]
   fn audio_all_contains_spa_support_plugins() {
     let seeds = Kind::Audio.seeds();
     assert!(
-      seeds.contains(&"libspa-support.so"),
+      seeds.contains(&Seed::Exact("libspa-support.so")),
       "audio_all missing libspa-support.so — libpipewire fails pw_init without it"
     );
   }
@@ -330,24 +360,48 @@ mod tests {
   #[test]
   fn gpu_seeds_contain_gbm_backends() {
     let seeds = Kind::Gpu.seeds();
-    assert!(seeds.contains(&"dri_gbm.so"), "gpu seeds missing dri_gbm.so — EGL-on-GBM fails without it");
-    assert!(seeds.contains(&"nvidia-drm_gbm.so"), "gpu seeds missing the NVIDIA GBM backend");
+    assert!(
+      seeds.contains(&Seed::Exact("dri_gbm.so")),
+      "gpu seeds missing dri_gbm.so — EGL-on-GBM fails without it"
+    );
+    assert!(
+      seeds.contains(&Seed::Exact("nvidia-drm_gbm.so")),
+      "gpu seeds missing the NVIDIA GBM backend"
+    );
+  }
+
+  #[test]
+  fn gpu_seeds_include_the_nvidia_family_glob() {
+    let seeds = Kind::Gpu.seeds();
+    assert!(
+      seeds.contains(&Seed::Glob("*libnvidia*")),
+      "gpu seeds missing the libnvidia family glob"
+    );
+  }
+
+  #[test]
+  fn every_glob_seed_parses() {
+    for seed in KindSet::all().seeds() {
+      if let Seed::Glob(pattern) = seed {
+        assert!(glob::Pattern::new(pattern).is_ok(), "glob seed `{pattern}` does not parse");
+      }
+    }
   }
 
   #[test]
   fn kinds_union_is_dedup_preserving() {
     let union = Kind::union(&[Kind::Gpu, Kind::Audio]);
-    let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
-    for soname in &union {
-      assert!(seen.insert(*soname), "kinds_union returned duplicate soname: {}", soname);
+    let mut seen: std::collections::HashSet<Seed> = std::collections::HashSet::new();
+    for seed in &union {
+      assert!(seen.insert(*seed), "kinds_union returned duplicate seed: {:?}", seed);
     }
   }
 
   #[test]
   fn kinds_union_covers_both_kinds() {
     let union = Kind::union(&[Kind::Gpu, Kind::Audio]);
-    assert!(union.contains(&"libGL.so.1"), "kinds_union missing GPU seed");
-    assert!(union.contains(&"libpulse.so.0"), "kinds_union missing audio seed");
+    assert!(union.contains(&Seed::Exact("libGL.so.1")), "kinds_union missing GPU seed");
+    assert!(union.contains(&Seed::Exact("libpulse.so.0")), "kinds_union missing audio seed");
   }
 
   #[test]

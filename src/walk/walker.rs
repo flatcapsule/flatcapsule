@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 use crate::env::ArchEnv;
+use crate::seeds::Seed;
 use crate::shared_object::SharedObject;
 
 use super::Entry;
@@ -31,17 +32,33 @@ pub(crate) struct Walker<'e> {
 }
 
 impl<'e> Walker<'e> {
-  /// Primes a walk for one architecture from the given entry-point libraries —
-  /// the seeds that name a stack's userspace surface but that nothing in the
-  /// closure formally depends on, so they'd never be reached on their own. Each
-  /// seed is queued once: the GPU and audio seed lists overlap, and a duplicate
-  /// would be re-examined needlessly. Does not run the walk; only readies it.
-  pub fn new(env: ArchEnv<'e>, seeds: &[&str]) -> Self {
+  /// Primes a walk for one architecture from the given entry points — the exact
+  /// names and globs that name a stack's userspace surface but that nothing in
+  /// the closure formally depends on, so they'd never be reached on their own.
+  /// An exact seed queues as written; a glob seed expands against this
+  /// architecture's host search locations before anything is queued. Each name
+  /// is queued once: the GPU and audio seed lists overlap, and a duplicate would
+  /// be re-examined needlessly. Does not run the walk; only readies it.
+  pub fn new(env: ArchEnv<'e>, seeds: &[Seed]) -> Self {
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut visited_sonames: HashSet<String> = HashSet::new();
     for seed in seeds {
-      if visited_sonames.insert((*seed).to_string()) {
-        queue.push_back((*seed).to_string());
+      match seed {
+        Seed::Exact(name) => {
+          if visited_sonames.insert((*name).to_string()) {
+            queue.push_back((*name).to_string());
+          }
+        }
+        Seed::Glob(pattern) => {
+          let Ok(pattern) = glob::Pattern::new(*pattern) else {
+            continue;
+          };
+          for name in env.host_tree().lib_names_matching(&pattern) {
+            if visited_sonames.insert(name.clone()) {
+              queue.push_back(name);
+            }
+          }
+        }
       }
     }
     Self {

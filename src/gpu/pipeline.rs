@@ -15,6 +15,7 @@ use crate::capture::Capture;
 use crate::env::ArchEnv;
 use crate::manifest::EntryManifest;
 use crate::outcome::{GpuOutcome, LdLinuxPair};
+use crate::seeds::Seed;
 use crate::walk;
 
 /// One architecture's GPU capture, bundled so it can be run as a unit. Holds the
@@ -32,13 +33,13 @@ pub struct Pipeline<'e> {
   /// than declared as dependencies, which a link-following discovery would miss.
   /// Borrowed from the caller, who builds the list once and reuses it across
   /// architectures.
-  seeds: &'e [&'e str],
+  seeds: &'e [Seed],
 }
 
 impl<'e> Pipeline<'e> {
   /// Pairs an architecture-narrowed context with the seeds to discover from.
   /// Only gathers inputs; no host or rootfs is touched until `run`.
-  pub fn new(env: ArchEnv<'e>, seeds: &'e [&'e str]) -> Self {
+  pub fn new(env: ArchEnv<'e>, seeds: &'e [Seed]) -> Self {
     Self { env, seeds }
   }
 

@@ -12,7 +12,7 @@ use crate::env::Env;
 use crate::icd;
 use crate::manifest::{AudioInfo, Bind, Manifest};
 use crate::outcome::{AudioOutcome, CapturePool};
-use crate::seeds::{Kind, KindSet};
+use crate::seeds::{Kind, KindSet, Seed};
 
 /// State for one capture run: the run context, which stacks to capture, the
 /// architectures and seed libraries to start from, and the results collected
@@ -26,7 +26,7 @@ pub struct Resolver<'e> {
   /// Libraries each per-architecture dependency walk starts from. When both
   /// GPU and audio are requested the two lists are merged, so one walk covers
   /// both rather than retracing shared dependencies.
-  seeds: Vec<&'static str>,
+  seeds: Vec<Seed>,
   /// Architectures to capture for, either given by the user or detected from
   /// the bundled rootfs.
   arches: Vec<&'static Arch>,

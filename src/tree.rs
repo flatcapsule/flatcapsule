@@ -15,7 +15,7 @@
 //! walk, the capture, and the inspection probe all resolve through a `Tree`
 //! rather than threading a root path and an architecture around.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -124,6 +124,32 @@ impl<'a> Tree<'a> {
       }
     }
     None
+  }
+
+  /// Every file name in this architecture's search locations that matches
+  /// `pattern`, sorted. Used to expand a glob seed into the concrete sonames the
+  /// walk can resolve. A name that fails the architecture check is passed over,
+  /// and an unreadable location is skipped like an absent one.
+  pub fn lib_names_matching(&self, pattern: &glob::Pattern) -> Vec<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for dir_search in self.arch.search_dirs {
+      let path_dir = self.root.join(dir_search);
+      let Ok(entries) = fs::read_dir(&path_dir) else {
+        continue;
+      };
+      for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !pattern.matches(name.as_ref()) {
+          continue;
+        }
+        let path = entry.path();
+        if path.is_file() && self.arch.matches_elf(&path) {
+          names.insert(name.into_owned());
+        }
+      }
+    }
+    names.into_iter().collect()
   }
 
   /// Finds this tree's program loader for the architecture. In the host tree, the
@@ -280,5 +306,24 @@ mod tests {
       return;
     }
     assert!(Tree::host(arch, Path::new("/")).ld_linux().is_ok());
+  }
+
+  #[test]
+  fn lib_names_matching_expands_a_glob_with_the_arch_check() {
+    let Some(arch) = amd64() else { return };
+    if !Path::new("/bin/true").exists() {
+      return;
+    }
+    let Ok(dir) = tempfile::tempdir() else { return };
+    let path_dir = dir.path().join(arch.search_dirs[0]);
+    std::fs::create_dir_all(&path_dir).unwrap();
+    for name in ["libnvidia-glvkspirv.so.0", "libnvidia-ml.so.1", "libGLX_nvidia.so.0"] {
+      std::fs::copy("/bin/true", path_dir.join(name)).unwrap();
+    }
+
+    let pattern = glob::Pattern::new("*libnvidia*").unwrap();
+    let names = Tree::host(arch, dir.path()).lib_names_matching(&pattern);
+
+    assert_eq!(names, vec!["libnvidia-glvkspirv.so.0", "libnvidia-ml.so.1"]);
   }
 }
