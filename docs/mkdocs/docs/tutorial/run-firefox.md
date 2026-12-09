@@ -10,11 +10,11 @@ tags:
 
 # Run Firefox with the Audio Capsule
 
-In this tutorial we will build a Debian rootfs that ships Firefox but none of the audio client libraries, watch a video play silently inside it, run FlatCapsule to capture the host's audio stack against the rootfs's view, and then watch the same Firefox play sound through the host's sound server. By the end you will have seen FlatCapsule do its core job for audio — making a sandboxed rootfs that ships no sound libraries of its own talk to the host's PipeWire or PulseAudio server.
+This tutorial builds a Debian rootfs with Firefox and no audio client libraries. A video inside it plays without sound. FlatCapsule then captures the host's audio stack against the rootfs's view, and the same Firefox plays sound through the host's sound server. By the end you will have seen FlatCapsule do its core job for audio, connecting a sandboxed rootfs with no sound libraries of its own to the host's PipeWire or PulseAudio server.
 
 ## Before we start
 
-Work in a fresh directory. You will need three pieces of tooling on the host, plus a running sound server on the host (if audio plays on your machine, you have what you need — this host's PipeWire or PulseAudio exposes a PulseAudio socket at `$XDG_RUNTIME_DIR/pulse/native`, which is what we connect to).
+Work in a fresh directory. You will need three tools on the host, plus a running sound server (if audio plays on your machine, you already have what you need: its PipeWire or PulseAudio exposes a PulseAudio socket at `$XDG_RUNTIME_DIR/pulse/native`, and we connect to that socket).
 
 ### Get FlatRoot
 
@@ -36,7 +36,7 @@ chmod +x ./flatcapsule
 
 ### Install bubblewrap and jq
 
-bubblewrap (`bwrap`) is the sandbox; `jq` reads the path FlatCapsule records in the manifest. Both are in every modern Linux distribution's package archive:
+bubblewrap (`bwrap`) provides the sandbox, and `jq` reads the path FlatCapsule records in the manifest. Both appear in every modern Linux distribution's package archive:
 
 ```bash
 sudo apt install bubblewrap jq     # Debian / Ubuntu
@@ -52,11 +52,11 @@ Install a minimal Debian Bookworm rootfs with Firefox:
 ./flatroot --from debian:bookworm install -o ./rootfs firefox-esr
 ```
 
-FlatRoot resolves dependencies, downloads the packages in parallel, and extracts them into `./rootfs`. The result is Firefox, the GTK and X11 client libraries, glibc, and the rest of the minimal Debian base — but no `libpulse`, no `libpipewire`, and no ALSA-to-server bridge. Firefox dlopens its sound backend at runtime, so nothing in the dependency closure pulls those libraries in: the rootfs has no way to reach a sound server.
+FlatRoot resolves dependencies and downloads the packages in parallel. It extracts them into `./rootfs`. The result brings Firefox, the GTK and X11 client libraries, glibc, and the rest of the minimal Debian base. The rootfs leaves the audio pieces out, carrying neither `libpulse` nor `libpipewire` nor an ALSA-to-server bridge. Firefox dlopens its sound backend at runtime, so nothing in the dependency closure pulls those libraries in. The rootfs has no way to reach a sound server.
 
 ## Try Firefox without FlatCapsule
 
-Sandbox into the rootfs with bubblewrap and run Firefox. We give it the X11 display, name resolution, and a writable home, but nothing for audio:
+Sandbox into the rootfs with bubblewrap. We then run Firefox with the X11 display and name resolution. We also give it a writable home, but nothing for audio:
 
 ```bash
 bwrap \
@@ -72,9 +72,9 @@ bwrap \
   -- /usr/bin/firefox-esr
 ```
 
-Firefox opens. Navigate to a video with WebM/Opus audio — for example any clip on `youtube.com` — and press play. The picture moves but there is no sound. In the terminal you will see Firefox report `OpenCubeb() failed to init cubeb`: with no client library and no server socket, its audio backend cannot initialize.
+Firefox opens. Open a video with WebM/Opus audio, such as any clip on `youtube.com`. Then press play. The picture moves but no sound comes through. In the terminal you will see Firefox report `OpenCubeb() failed to init cubeb`: with no client library and no server socket, its audio backend cannot initialize.
 
-This is the no-audio state. The next step fixes it. Close Firefox before continuing.
+This state has no audio. The next step fixes it. Close Firefox before continuing.
 
 ## Capture the host's audio stack
 
@@ -89,7 +89,7 @@ Run FlatCapsule against the rootfs and the host:
   --kind audio
 ```
 
-`--kind audio` restricts the capture to the audio stack. `--host-prefix /run/host` tells FlatCapsule the sandbox-side path where the consumer will bind the host filesystem; captured-libs symlink targets are emitted with that prefix. Pick whatever path your consumer will use — the only constraint is that the same prefix appears on both sides (the `--ro-bind` destination below and the `--host-prefix` here).
+`--kind audio` restricts the capture to the audio stack. `--host-prefix /run/host` tells FlatCapsule the sandbox-side path where the consumer will bind the host filesystem, and the tool emits captured-libs symlink targets with that prefix. Pick whatever path your consumer will use. Keep one constraint in mind: the same prefix must appear on both sides (the `--ro-bind` destination below and the `--host-prefix` here).
 
 Output looks like:
 
@@ -101,13 +101,13 @@ flatcapsule: audio: detected server = Pipewire
 flatcapsule: wrote manifest to ./capture/manifest.json
 ```
 
-FlatCapsule detected the live sound server and captured the client libraries the rootfs was missing — `libpulse`, `libpipewire`, and their dependency closure — into `./capture/lib/x86_64-linux-gnu/`.
+FlatCapsule detected the live sound server and captured the client libraries the rootfs lacked (`libpulse`, `libpipewire`, and their dependency closure) into `./capture/lib/x86_64-linux-gnu/`.
 
 ## Run Firefox with the captured stack
 
-Two things give the sandbox audio: the captured client libraries, and a path to the host's sound server. The libraries come from the capture; the path is the host's PulseAudio socket, which we bind on its own to a neutral path inside the sandbox and point `PULSE_SERVER` at — so the rest of your runtime directory stays outside the sandbox.
+The sandbox needs the captured client libraries and a path to the host's sound server. The libraries come from the capture. The path leads to the host's PulseAudio socket, which we bind on its own to a neutral path inside the sandbox and point `PULSE_SERVER` at, so the rest of your runtime directory stays outside the sandbox.
 
-As in the GPU tutorial, the host's ld-linux is bound over the rootfs's loader only when the host's libc was captured. We build the bwrap arguments as an array and append that bind only when the manifest carries one:
+As in the GPU tutorial, the host's ld-linux goes over the rootfs's loader when the capture includes the host's libc. We build the bwrap arguments as an array and append that bind when the manifest carries one:
 
 ```bash
 bwrap_args=(
@@ -140,19 +140,19 @@ fi
 bwrap "${bwrap_args[@]}" -- /usr/bin/firefox-esr
 ```
 
-Firefox opens again. Navigate to the same WebM/Opus video and press play — this time you hear it.
+Firefox opens again. Navigate to the same WebM/Opus video and press play. This time you hear it.
 
-The audio-specific binds are:
+The audio-specific binds follow:
 
-- `--ro-bind "$XDG_RUNTIME_DIR/pulse/native" /tmp/pulse-native` with `--setenv PULSE_SERVER unix:/tmp/pulse-native` — gives the sandbox the host's PulseAudio socket (PipeWire serves one too) at a neutral path, so only that one socket is exposed, not your whole runtime directory.
-- `--ro-bind / /run/host` — exposes the host filesystem at `/run/host` so the captured symlinks resolve.
-- `--ro-bind ./capture/lib/x86_64-linux-gnu /usr/lib/flatcapsule/x86_64-linux-gnu` — places the captured-libs directory inside the sandbox at a known path.
-- `--setenv LD_LIBRARY_PATH …` — tells the dynamic linker to find the captured `libpulse` before falling through to the rootfs's own library tree, which has none.
-- `--ro-bind "$ld_linux_src" "$ld_linux_dest"` — the conditional bind, appended only when `path_file_ld_linux_override` is non-null: it overrides the rootfs's ld-linux with the host's, preserving the matched-pair invariant.
+- `--ro-bind "$XDG_RUNTIME_DIR/pulse/native" /tmp/pulse-native` with `--setenv PULSE_SERVER unix:/tmp/pulse-native`: gives the sandbox the host's PulseAudio socket (PipeWire serves one too) at a neutral path, so the sandbox exposes that one socket rather than your whole runtime directory.
+- `--ro-bind / /run/host`: exposes the host filesystem at `/run/host` so the captured symlinks resolve.
+- `--ro-bind ./capture/lib/x86_64-linux-gnu /usr/lib/flatcapsule/x86_64-linux-gnu`: places the captured-libs directory inside the sandbox at a known path.
+- `--setenv LD_LIBRARY_PATH …`: tells the program loader to find the captured `libpulse` before it reaches the rootfs's own library tree, which has none.
+- `--ro-bind "$ld_linux_src" "$ld_linux_dest"`: the conditional bind. Append it when `path_file_ld_linux_override` holds a non-null value. It overrides the rootfs's ld-linux with the host's, preserving the matched-pair invariant.
 
-The same rootfs that played silently two steps ago now has sound — same files, same Firefox binary. The captured `libpulse` lets Firefox's audio backend initialize, and the bound socket carries the stream to the host's sound server.
+The same rootfs that played without sound two steps ago now has sound, with the same files and the same Firefox binary. The captured `libpulse` lets Firefox's audio backend initialize, and the bound socket carries the stream to the host's sound server.
 
-A note on codecs: Debian's `firefox-esr` ships no patent-encumbered AAC or H.264 decoder, so an MP4/AAC clip stays silent even with audio working. Test with WebM/Opus or Ogg Vorbis content, which Firefox decodes on its own.
+One note on codecs. Debian's `firefox-esr` lacks the patent-encumbered AAC and H.264 decoders, so an MP4/AAC clip stays without sound even with audio working. Test with WebM/Opus or Ogg Vorbis content, which Firefox decodes on its own.
 
 ## Clean up
 
@@ -165,8 +165,10 @@ rm -rf ./rootfs ./capture ./flatroot ./flatcapsule
 ## What we did
 
 - Built a Debian rootfs containing Firefox but none of the audio client libraries.
-- Watched a video play silently inside the bubblewrap sandbox because Firefox had no sound library and no server to talk to.
+- Watched a video play without sound inside the bubblewrap sandbox because Firefox had no sound library and no server to talk to.
 - Ran FlatCapsule against the rootfs and the host, capturing the host's audio client stack.
 - Ran Firefox again with the captured libraries and the host's sound socket wired into the bubblewrap invocation, and heard it play through the host's sound server.
 
+<!-- vale off -->
 --8<-- "_glossary.md"
+<!-- vale on -->

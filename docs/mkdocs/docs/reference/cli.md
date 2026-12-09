@@ -33,7 +33,7 @@ flatcapsule <COMMAND>
 |---------|-------------|
 | generate | Walk the host's GPU and audio closures, run per-library version comparison against the rootfs, and emit per-arch symlink directories, rewritten Vulkan ICD manifests, the arranged audio stack, and `manifest.json` under `<OUT>` |
 | analyze gpu | Report each `/dev/dri/card<N>` device's vendor, kernel driver, and per-arch userspace driver availability |
-| analyze audio | Report the live sound server and, per arch, whether the audio client libraries are present on the host |
+| analyze audio | Report the live sound server and, per arch, which audio client libraries the host carries |
 
 `--help` and `--version` work at the top level, on each subcommand group, and on each leaf subcommand.
 
@@ -47,7 +47,7 @@ Run the resolver pipeline against one rootfs and one host filesystem. By default
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `<ROOTFS>` | yes | Path to the application's bundled rootfs. Read for per-library version comparison and architecture detection. Not modified. |
+| `<ROOTFS>` | yes | Path to the application's bundled rootfs. The tool reads it for per-library version comparison and architecture detection, and leaves it untouched. |
 | `<OUT>` | yes | Output directory. Created if absent. Receives `lib/<tuple>/`, `etc/vulkan/icd.d/` (GPU), the audio artefacts (`etc/alsa/conf.d/`, `share/alsa/`, `share/pipewire/`, `lib/firmware/intel/sof-tplg/`), and `manifest.json`. |
 
 ### Options
@@ -56,12 +56,12 @@ Run the resolver pipeline against one rootfs and one host filesystem. By default
 |--------|----------|-------------|
 | `--host <PATH>` | no (default `/`) | Host filesystem root |
 | `--host-prefix <PATH>` | no (default `/run/host`) | Sandbox-side path the consumer will bind the host filesystem at. |
-| `--arch <TUPLE>` | no (auto) | Restrict to one or more multiarch tuples. Pass repeatedly: `--arch x86_64-linux-gnu --arch i386-linux-gnu`. Omitted: FlatCapsule auto-detects the rootfs's executable architectures by checking which ld-linux files exist. |
+| `--arch <TUPLE>` | no (auto) | Restrict to one or more multiarch tuples. Repeat the flag: `--arch x86_64-linux-gnu --arch i386-linux-gnu`. Omitted: FlatCapsule auto-detects the rootfs's executable architectures by checking which ld-linux files exist. |
 | `--kind <KIND>` | no (default `all`) | Which stacks to capture: `gpu`, `audio`, or `all`. |
 
 ### Output Artefacts
 
-`<OUT>/` after a successful run with the default `--kind all` (a GPU-only or audio-only run omits the corresponding entries):
+`<OUT>/` after a successful run with the default `--kind all` (a GPU run or an audio run omits the corresponding entries):
 
 ```
 <OUT>/
@@ -81,7 +81,7 @@ Run the resolver pipeline against one rootfs and one host filesystem. By default
 
 `manifest.json` shape:
 
-`manifest.json` shape after a `--kind all` run on a PipeWire host (a GPU-only run omits the audio fields entirely; the per-architecture audio plugin aliases are always present):
+`manifest.json` shape after a `--kind all` run on a PipeWire host (a GPU run omits the audio fields entirely, while the per-architecture audio plugin aliases always appear):
 
 ```json
 {
@@ -124,16 +124,16 @@ Run the resolver pipeline against one rootfs and one host filesystem. By default
 |-------|---------|
 | `archs[].tuple` | Multiarch tuple. Matches the directory name in `lib/<tuple>/`. |
 | `archs[].path_dir_lib` | Relative path of the captured-libs directory. |
-| `archs[].path_file_ld_linux_override` | Host's outer-namespace ld-linux path (no host-prefix applied), populated when libc was captured. `null` when the rootfs's own ld-linux is correct. |
+| `archs[].path_file_ld_linux_override` | Host's outer-namespace ld-linux path (no host-prefix applied), populated when the capture includes libc. `null` when the rootfs's own ld-linux works. |
 | `archs[].path_file_pt_interp` | Kernel-canonical PT_INTERP path the consumer binds the override over. |
 | `archs[].paths_file_pt_interp_aliases` | Distro-alternate ld-linux paths the consumer may also need to override. |
-| `archs[].path_file_pt_interp_canonical` | The PT_INTERP destination after every rootfs symlink is followed to a real file — the only valid bind-mount target. Populated alongside the override (when libc was captured); `null` otherwise. |
+| `archs[].path_file_pt_interp_canonical` | The PT_INTERP destination after the tool follows every rootfs symlink to a real file, the sole valid bind-mount target. Populated alongside the override (when the capture includes libc), `null` otherwise. |
 | `archs[].paths_dir_spa_plugin_aliases` | Sandbox-side directories to bind the captured SPA plugin tree at. |
 | `archs[].paths_dir_alsa_plugin_aliases` | Sandbox-side directories to bind the captured ALSA bridge plugin tree at. |
 | `path_dir_vulkan_icd` | Relative path of the rewritten ICD directory (`etc/vulkan/icd.d`). |
 | `path_file_alsa_config` | Relative path of the ALSA default-device redirect. |
-| `path_dir_alsa_plugin` | Subdirectory of each `lib/<tuple>/` the ALSA bridge plugins were moved into (`alsa-lib`). |
-| `path_dir_spa_plugin` | Subdirectory of each `lib/<tuple>/` the SPA support plugins were moved into (`spa-0.2`). |
+| `path_dir_alsa_plugin` | Subdirectory of each `lib/<tuple>/` that holds the relocated ALSA bridge plugins (`alsa-lib`). |
+| `path_dir_spa_plugin` | Subdirectory of each `lib/<tuple>/` that holds the relocated SPA support plugins (`spa-0.2`). |
 | `path_dir_alsa_data` | Relative path of the mirrored host ALSA data tree. |
 | `path_dir_pipewire_data` | Relative path of the mirrored host PipeWire config tree. |
 | `path_dir_alsa_topology` | Relative path of the mirrored SOF firmware topology. |
@@ -157,8 +157,8 @@ The blocks, in order:
 |-------|---------|
 | `kinds: …` | The stacks this run captures, joined with `+` (`gpu`, `audio`, or `gpu+audio`). |
 | `arches: …` | Comma-separated list of architectures the resolver will walk. |
-| `<tuple>: <N> captured, ld-linux override = …` | One line per architecture. `<N>` is the count of captured libraries; the override path is `(not needed)` when libc came from the rootfs. |
-| `audio: detected server = …` | The sound server detected for the audio arrangement (`Pipewire`, `Pulseaudio`, or `AlsaOnly`); printed only when audio was captured. |
+| `<tuple>: <N> captured, ld-linux override = …` | One line per architecture. `<N>` counts the captured libraries. The override path reads `(not needed)` when libc came from the rootfs. |
+| `audio: detected server = …` | The sound server detected for the audio arrangement (`Pipewire`, `Pulseaudio`, or `AlsaOnly`), printed when the capture includes audio. |
 | `wrote manifest to <PATH>` | Final `manifest.json` location. |
 
 ### Exit Codes
@@ -166,21 +166,21 @@ The blocks, in order:
 | Code | Meaning |
 |------|---------|
 | `0` | Success. The output directory contains a valid manifest. |
-| `1` | Any failure. The error message is printed to stderr; the output directory may contain partial state. |
+| `1` | Any failure. The tool prints the error message to stderr, and the output directory may contain partial state. |
 
 ---
 
 ## GPU Analysis
 
-Report the host's GPU hardware. For each `/dev/dri/card<N>` device, identify the kernel driver bound to it, the userspace driver family that talks to that kernel driver, and which expected userspace sonames are present on the host. Read-only — emits structured data on stdout, nothing on stderr. Defaults to inspecting the host (`--host /`) against every architecture FlatCapsule knows about.
+Report the host's GPU hardware. For each `/dev/dri/card<N>` device, identify the kernel driver bound to it, the userspace driver family that talks to that kernel driver, and which expected userspace sonames the host carries. It reads the host and changes nothing. It emits structured data on stdout and nothing on stderr. Defaults to inspecting the host (`--host /`) against every architecture FlatCapsule knows about.
 
 ### Options
 
 | Option | Required | Description |
 |--------|----------|-------------|
 | `--host <PATH>` | no (default `/`) | Host filesystem root. Almost always `/`. |
-| `--arch <TUPLE>` | no (default: all known) | Restrict the per-arch availability check. Pass repeatedly. Default is every architecture in FlatCapsule's table — multilib hosts get coverage without the user having to ask. |
-| `--format <FMT>` | no (default `plain`) | Output encoding: `plain` (dotted `KEY=VALUE`) or `json` (pretty-printed array). Plain and JSON are bijective. |
+| `--arch <TUPLE>` | no (default: all known) | Restrict the per-arch availability check. Repeat the flag. The default covers every architecture in FlatCapsule's table, so multilib hosts get coverage without the user having to ask. |
+| `--format <FMT>` | no (default `plain`) | Output encoding: `plain` (dotted `KEY=VALUE`) or `json` (pretty-printed array). Plain and JSON encode the same data. |
 
 ### Output
 
@@ -192,14 +192,14 @@ Per-card record fields, in lex order:
 | `archs[].present[]` | Sonames the userspace family expects that resolve under this arch's library directories on the host. |
 | `archs[].tuple` | Multiarch tuple this availability entry covers. |
 | `device_id` | Hex PCI device ID (`0x9a49`). |
-| `driver_version` | Userspace driver version when extractable. Currently populated only for NVIDIA proprietary cards (read from `libnvidia-ml.so.1`'s symlink target); omitted for everything else. |
+| `driver_version` | Userspace driver version when extractable. Populated for NVIDIA proprietary cards (read from `libnvidia-ml.so.1`'s symlink target), omitted for everything else. |
 | `kernel_driver` | Kernel module bound to the card (`i915`, `nvidia`, `amdgpu`, `nouveau`, …). |
 | `path` | Device node path (`/dev/dri/card0`). |
 | `userspace` | Userspace driver family FlatCapsule expects to drive this card (`Mesa intel`, `NVIDIA proprietary`, `unknown`, …). |
 | `vendor_id` | Hex PCI vendor ID (`0x8086`). |
 | `vendor_name` | Human-readable vendor name (`Intel`, `NVIDIA`, `AMD`, …). |
 
-Per-arch entries appear only when at least one expected soname resolves on the host. Architectures where the userspace driver is missing entirely are dropped from `archs`. An empty `archs` array means either the card's `kernel_driver` has no userspace mapping (`userspace` is `unknown`) or the userspace driver has no library coverage on any architecture FlatCapsule checked.
+Per-arch entries appear when at least one expected soname resolves on the host. The tool drops architectures where the userspace driver goes missing entirely. An empty `archs` array means either the card's `kernel_driver` has no userspace mapping (`userspace` reads `unknown`) or the userspace driver has no library coverage on any architecture FlatCapsule checked.
 
 ### Examples
 
@@ -286,41 +286,41 @@ analyze.gpu.0.vendor_name=NVIDIA
 
 ### Empty results
 
-A host with no `/dev/dri/card<N>` devices produces zero bytes on stdout under `--format=plain` and `[]\n` under `--format=json`. Exit code is `0` either way — absence of devices is not an error condition.
+A host with no `/dev/dri/card<N>` devices produces zero bytes on stdout under `--format=plain` and `[]\n` under `--format=json`. The exit code reads `0` either way, because the absence of devices needs no error.
 
 ### Exit Codes
 
 | Code | Meaning |
 |------|---------|
-| `0` | Success. Empty output on a host with no `/dev/dri` devices is success. |
+| `0` | Success. Empty output on a host with no `/dev/dri` devices still counts as success. |
 | `1` | Any failure (e.g. `--arch` value not recognised, I/O error reading `/sys/class/drm`). |
 
 ---
 
 ## Audio Analysis
 
-Report the host's audio readiness: the sound server the live session runs, and — per requested architecture — which of the audio parts list a finished capsule depends on (client libraries, bridge plugins, SPA support plugins, and their transitive helpers) are present on the host and which are missing.
+Report the host's audio readiness. This covers the sound server the live session runs. Per requested architecture, it shows which entries from the audio parts list that a finished capsule depends on (client libraries, bridge plugins, SPA support plugins, and their transitive helpers) the host carries and which it lacks.
 
 ### Options
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `--host <PATH>` | no (default `/`) | Host filesystem root the audio libraries are looked for under. Almost always `/`. Does not affect sound-server detection. |
-| `--arch <TUPLE>` | no (default: all known) | Restrict the per-arch availability check. Pass repeatedly. Default is every architecture in FlatCapsule's table. |
-| `--format <FMT>` | no (default `plain`) | Output encoding: `plain` (dotted `KEY=VALUE`) or `json` (pretty-printed object). Plain and JSON are bijective. |
+| `--host <PATH>` | no (default `/`) | Host filesystem root to search for the audio libraries. Almost always `/`. Does not affect sound-server detection. |
+| `--arch <TUPLE>` | no (default: all known) | Restrict the per-arch availability check. Repeat the flag. The default covers every architecture in FlatCapsule's table. |
+| `--format <FMT>` | no (default `plain`) | Output encoding: `plain` (dotted `KEY=VALUE`) or `json` (pretty-printed object). Plain and JSON encode the same data. |
 
 ### Output
 
 | Field | Meaning |
 |-------|---------|
-| `archs[].sonames_missing[]` | Parts-list entries the host can't offer for this architecture, named by the stable prefix each was sought under. |
+| `archs[].sonames_missing[]` | Parts-list entries the host can't offer for this architecture, named by the stable prefix the tool searched under. |
 | `archs[].sonames_present[]` | Parts-list entries the host carries for this architecture, named by the concrete versioned filename found. |
 | `archs[].tuple` | Multiarch tuple this availability entry covers. |
-| `audio_server` | The detected live sound server: `pipewire`, `pulseaudio`, or `alsa-only`. Always present — detection always settles on one. |
+| `audio_server` | The detected live sound server: `pipewire`, `pulseaudio`, or `alsa-only`. This field always appears, because detection settles on one. |
 
 ### Examples
 
-Plain (default), PipeWire host (the `sonames_present` list is the full parts list found, elided here for brevity; with everything present the empty `sonames_missing` list emits no lines):
+Plain (default), PipeWire host (the `sonames_present` list holds the full parts list found, elided here for brevity. With everything present, the empty `sonames_missing` list emits no lines):
 
 ```
 $ flatcapsule analyze audio --arch=x86_64-linux-gnu
@@ -333,7 +333,7 @@ analyze.audio.archs.0.tuple=x86_64-linux-gnu
 analyze.audio.audio_server=pipewire
 ```
 
-JSON form (a single object, not an array — the report carries one server plus the per-arch rows):
+JSON form (one object holding the server plus the per-arch rows):
 
 ```
 $ flatcapsule analyze audio --arch=x86_64-linux-gnu --format=json
@@ -353,7 +353,7 @@ $ flatcapsule analyze audio --arch=x86_64-linux-gnu --format=json
 }
 ```
 
-A host with no sound server reports `audio_server=alsa-only`; one running genuine PulseAudio (no PipeWire) reports `audio_server=pulseaudio`.
+A host with no sound server reports `audio_server=alsa-only`. A host running PulseAudio without PipeWire reports `audio_server=pulseaudio`.
 
 ### Exit Codes
 
@@ -375,4 +375,6 @@ FlatCapsule uses Debian-style multiarch tuples, not kernel architecture names. T
 | 64-bit ARM | `aarch64-linux-gnu` |
 | 32-bit ARM (hard float) | `arm-linux-gnueabihf` |
 
+<!-- vale off -->
 --8<-- "_glossary.md"
+<!-- vale on -->
