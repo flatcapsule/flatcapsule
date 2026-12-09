@@ -1,24 +1,26 @@
-//! Read-only host diagnostics: what a capture would find, without taking
-//! anything.
+//! Host diagnostics that read the host without writes. They report what a
+//! capture would find, without taking anything.
 //!
 //! Before committing to a real capture, a user wants to know what flatcapsule
-//! would find on this host: which graphics cards are present, which kernel driver
-//! claims each, and whether the matching userspace libraries exist for the
-//! architectures in play — and for sound, which server runs and whether its
-//! client libraries exist. This looks at the host exactly as a capture would but
-//! takes nothing: no symlinks, no config, no captured code loaded or run. The
-//! result is reported and discarded.
+//! would find on this host.
 //!
-//! Probe and report are kept apart: the device module reads the cards the host
+//! Which graphics cards exist, which kernel driver claims each, and whether the
+//! matching userspace libraries exist for the architectures in play all matter.
+//! For sound, the same questions apply to the server that runs and its client
+//! libraries. This inspection looks at the host the same way a capture would,
+//! yet takes nothing. It creates no symlinks and writes no config. It loads or
+//! runs no captured code. It reports the result and discards it.
+//!
+//! Probe and report stay apart. The device module reads the cards the host
 //! presents and the userspace each belongs to, while the graphics and audio
-//! report modules only shape findings for display. Graphics and audio are kept
-//! apart in turn, and the per-architecture availability check — the one probe both
-//! reports need — lives apart from both. Rendering belongs to none of them: a
-//! report reduces to a generic value tree and is presented by the internal tier's
-//! dual-form renderer.
+//! report modules handle display shaping alone. Graphics and audio stay apart
+//! as well. The per-architecture availability check, the one probe both reports
+//! need, lives away from both. Rendering belongs to none of them: a report
+//! reduces to a generic value tree, and the internal tier's dual-form renderer
+//! presents it.
 //!
-//! Reachable only through the `analyze gpu` and `analyze audio` subcommands;
-//! nothing in the capture pipeline depends on it.
+//! Reachable through the `analyze gpu` and `analyze audio` subcommands alone,
+//! with nothing in the capture pipeline depending on it.
 
 pub mod audio;
 pub mod availability;

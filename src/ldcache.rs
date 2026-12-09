@@ -1,33 +1,32 @@
 //! The one place that reads the loader cache format (`ld.so.cache`).
 //!
-//! The dynamic loader resolves a library name through three sources: the
-//! `LD_LIBRARY_PATH` directories, the cache file `/etc/ld.so.cache`, and the
-//! directory list compiled into the loader itself. The alias-preservation
-//! pass must know exactly which names the second source serves — inferring
-//! it from packaging conventions gets it wrong (a name can equal its file's
-//! soname and still be missing from the cache, as with symlinks created by
-//! post-install scripts after ldconfig ran), so the cache file itself is
-//! read and its key set taken as the ground truth.
+//! The loader resolves a library name through its search sources. It searches
+//! the `LD_LIBRARY_PATH` directories and the cache file `/etc/ld.so.cache`. It
+//! also searches the directory list compiled into the loader itself. The
+//! alias-preservation pass must know which names the cache serves. Inferring that
+//! set from packaging conventions gets it wrong: a name can equal its file's
+//! soname and still go missing from the cache, as with symlinks created by
+//! post-install scripts after ldconfig ran. The pass reads the cache file itself
+//! and takes its key set as the ground truth.
 //!
-//! Only the modern `glibc-ld.so.cache1.1` layout is understood: the magic
-//! and version, an entry count, and fixed-size entries of flag word plus
-//! key/value string offsets. Anything else — a missing file, an old or
-//! foreign format, a truncated table — yields the empty cache, because that
-//! is precisely how the loader treats a cache it cannot validate: it
-//! proceeds without one. For the consumer this errs toward preserving more
-//! names, which keeps resolution correct either way.
+//! This parser understands the modern `glibc-ld.so.cache1.1` layout alone. That
+//! layout holds the magic and version, an entry count, and fixed-size entries of
+//! flag word plus key/value string offsets. Anything else yields the empty cache,
+//! including a missing file, an old or foreign format, or a truncated table. The
+//! loader does the same with any cache it cannot trust, proceeding without one.
+//! For the consumer this errs toward preserving more names, which keeps
+//! resolution correct either way.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
 // glibc keeps the cache entry flags in a private header
-// (sysdeps/generic/dl-cache.h) that no public API or crate exports, so the
-// small set the architecture table needs is restated here, with glibc's
-// names.
+// (sysdeps/generic/dl-cache.h) that no public API or crate exports, so this
+// file restates the small set the architecture table needs, with glibc's names.
 
-/// Entry flag: a modern libc6-era ELF library — the low bits every entry of
-/// a supported architecture carries.
+/// Entry flag: a modern libc6-era ELF library, the low bits every entry of a
+/// supported architecture carries.
 pub const FLAG_ELF_LIBC6: u32 = 0x0003;
 /// Entry flag: the 64-bit x86 architecture marking, combined with the libc
 /// kind above.
@@ -41,31 +40,31 @@ pub const FLAG_ARM_LIBHF: u32 = 0x0900;
 const LEN_PRELUDE: usize = 20;
 /// The prelude every modern cache file starts with.
 const PRELUDE: &[u8; LEN_PRELUDE] = b"glibc-ld.so.cache1.1";
-/// Byte offset of the entry table from the start of the file: the prelude,
-/// the entry count, the string-table length, a flags byte with padding, the
-/// extension offset, and three unused words.
+/// Byte offset of the entry table from the start of the file. The table follows
+/// the prelude, the entry count, the string-table length, a flags byte with
+/// padding, the extension offset, and three unused words.
 const OFFSET_ENTRIES: usize = 48;
-/// Byte length of one entry: flag word, key and value string offsets, an
-/// unused OS-version word, and the hwcap mask.
+/// Byte length of one entry. That entry holds a flag word, key and value string
+/// offsets, an unused OS-version word, and the hwcap mask.
 const LEN_ENTRY: usize = 24;
 
 /// The names one loader cache serves, each with the flag word telling which
-/// architecture's loader it serves them to. Built once per pass from the
-/// rootfs's cache file; queried per candidate name.
+/// architecture's loader it serves them to. The cache builds once per pass from
+/// the rootfs's cache file and serves queries by candidate name.
 pub(crate) struct LdCache {
-  /// Every (flag word, name) pair the cache holds. The pair is the lookup
-  /// unit because one multiarch cache lists the same name once per
-  /// architecture, and a name served only to another architecture's loader
-  /// is no help to this one's.
+  /// Every (flag word, name) pair the cache holds. The lookup unit stays the pair
+  /// because one multiarch cache lists the same name once per architecture, and a
+  /// name served to another architecture's loader by itself brings no help to
+  /// this one.
   entries: HashSet<(u32, String)>,
 }
 
 impl LdCache {
-  /// Reads a cache file into the set of names it serves. A file that is
-  /// absent, unreadable, or fails any structural check yields the empty
-  /// cache — the loader's own behaviour for a cache it cannot validate — so
-  /// the caller never distinguishes "no cache" from "bad cache"; both mean
-  /// no name is served by it.
+  /// Reads a cache file into the set of names it serves. A missing or unreadable
+  /// file, or one that fails any structural check, yields the empty cache, which
+  /// matches the loader's own behaviour for a cache it cannot trust. The caller
+  /// never distinguishes "no cache" from "bad cache", because both mean the
+  /// cache serves no name.
   pub(crate) fn read(path_file_cache: &Path) -> LdCache {
     let empty = LdCache {
       entries: HashSet::new(),
@@ -80,17 +79,17 @@ impl LdCache {
   }
 
   /// Whether the cache serves `name` to a loader whose entries carry
-  /// `flags_arch` — i.e. whether the second lookup source resolves this name
-  /// for this architecture, making preservation unnecessary.
+  /// `flags_arch`, and whether the second lookup source resolves this name for
+  /// this architecture, making preservation unnecessary.
   pub(crate) fn serves(&self, name: &str, flags_arch: u32) -> bool {
     self.entries.contains(&(flags_arch, name.to_string()))
   }
 
-  /// Decodes the entry table, or None on any structural violation. Each
-  /// entry's key is an offset, relative to the start of the file, of the
-  /// NUL-terminated name string; an offset out of bounds or a string without
-  /// a terminator fails the whole parse, since a cache that lies about one
-  /// offset can't be trusted about the rest.
+  /// Decodes the entry table, or None on any structural violation. Each entry's
+  /// key gives an offset, relative to the start of the file, of the name string
+  /// that ends at a NUL byte. An offset out of bounds or a string without a
+  /// terminator fails the whole parse, since a cache that lies about one offset
+  /// cannot earn trust about the rest.
   fn parse(bytes: &[u8]) -> Option<HashSet<(u32, String)>> {
     if bytes.len() < OFFSET_ENTRIES || &bytes[..LEN_PRELUDE] != PRELUDE {
       return None;
@@ -111,8 +110,8 @@ impl LdCache {
     Some(entries)
   }
 
-  /// The NUL-terminated string at a file offset, or None when the offset or
-  /// the terminator falls outside the file.
+  /// The string that starts at a file offset and ends at a NUL byte, or None
+  /// when the offset or the closing byte falls outside the file.
   fn string_at(bytes: &[u8], offset: usize) -> Option<String> {
     let tail = bytes.get(offset..)?;
     let len = tail.iter().position(|b| *b == 0)?;
@@ -162,7 +161,7 @@ pub(crate) mod tests {
     fs::write(tmp.path(), cache_bytes(&[(FLAGS_AMD64, "libz.so.1"), (FLAG_ELF_LIBC6, "libonly32.so.1")])).unwrap();
     let cache = LdCache::read(tmp.path());
     assert!(cache.serves("libz.so.1", FLAGS_AMD64));
-    // A name served only to another architecture's loader is not served here.
+    // A name served to another architecture's loader never reaches this one.
     assert!(!cache.serves("libonly32.so.1", FLAGS_AMD64));
     assert!(cache.serves("libonly32.so.1", FLAG_ELF_LIBC6));
     assert!(!cache.serves("libabsent.so.1", FLAGS_AMD64));

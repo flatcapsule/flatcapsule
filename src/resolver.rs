@@ -1,9 +1,9 @@
-//! Runs one capture in order: capture host libraries for each architecture,
-//! then (when requested) rewrite the Vulkan ICDs and capture the audio stack,
-//! then write the manifest. This module only sequences the steps and collects
-//! their outputs into the manifest; the actual work — comparing libraries,
-//! rewriting an ICD, detecting the sound server — lives in the subsystems it
-//! calls.
+//! Runs one capture in order. It first captures host libraries for each
+//! architecture. When requested, it rewrites the Vulkan ICDs and captures the
+//! audio stack. At the end it writes the manifest. This module sequences the steps
+//! and collects their outputs into the manifest. The subsystems it calls do the
+//! actual work, such as comparing libraries and rewriting an ICD. Sound-server
+//! detection also belongs there.
 
 use anyhow::{Context, Result};
 
@@ -14,36 +14,37 @@ use crate::manifest::{AudioInfo, Bind, Manifest};
 use crate::outcome::{AudioOutcome, CapturePool};
 use crate::seeds::{Kind, KindSet, Seed};
 
-/// State for one capture run: the run context, which stacks to capture, the
-/// architectures and seed libraries to start from, and the results collected
-/// from each step.
+/// State for one capture run. It carries the run context and records which
+/// stacks to capture. It also tracks the architectures and the seed libraries to
+/// start from. The results collected from each step gather here too.
 pub struct Resolver<'e> {
-  /// Run context (host path, rootfs path, output dir); read-only, shared by
-  /// every step.
+  /// Run context (host path, rootfs path, output dir), opened for reading and
+  /// shared by every step.
   env: &'e Env,
   /// Which stacks to capture: GPU, audio, or both.
   kinds: KindSet,
-  /// Libraries each per-architecture dependency walk starts from. When both
-  /// GPU and audio are requested the two lists are merged, so one walk covers
-  /// both rather than retracing shared dependencies.
+  /// Libraries each per-architecture dependency walk starts from. When the user
+  /// requests both GPU and audio, the code merges the two lists, so one walk
+  /// covers both rather than retracing shared dependencies.
   seeds: Vec<Seed>,
   /// Architectures to capture for, either given by the user or detected from
   /// the bundled rootfs.
   arches: Vec<&'static Arch>,
-  /// Results collected so far: one per-architecture capture pass is folded in
-  /// as it completes.
+  /// Results collected so far. Each per-architecture capture pass folds in as
+  /// it completes.
   captured: CapturePool,
   /// The manifest's bind list, folded in as each step completes.
   binds: Vec<Bind>,
-  /// What the audio pass produced. None when audio was not captured.
+  /// What the audio pass produced. None when the run skipped audio.
   audio_outcome: Option<AudioOutcome>,
 }
 
 impl<'e> Resolver<'e> {
   /// Builds a `Resolver`, computing the seed libraries from `kinds` and
-  /// resolving the architectures: the explicit list when given, otherwise
-  /// those the bundled rootfs can run. Errors here (unknown architecture, or a
-  /// rootfs that can run none) so the run fails before any capture work begins.
+  /// resolving the architectures. The explicit list takes precedence when
+  /// present, otherwise the code uses those the bundled rootfs can run. An error
+  /// here (an unknown architecture, or a rootfs that can run none) stops the
+  /// run before any capture work begins.
   pub fn new(env: &'e Env, kinds: KindSet, arches_explicit: &[String]) -> Result<Self> {
     let seeds = kinds.seeds();
     let arches: Vec<&'static Arch> = if arches_explicit.is_empty() {
@@ -62,11 +63,12 @@ impl<'e> Resolver<'e> {
     })
   }
 
-  /// Runs the whole capture: capture host libraries for every architecture
-  /// first (the later steps need to know what was taken), then rewrite the
-  /// Vulkan ICDs and arrange the GBM backends and capture audio when those
-  /// kinds were requested, then write the manifest. Any step's error aborts
-  /// the run, so no manifest is written for a partial capture.
+  /// Runs the whole capture. It first captures host libraries for every
+  /// architecture. The later steps need to know what the run took. It then
+  /// rewrites the Vulkan ICDs and arranges the GBM backends. When the user
+  /// requests those kinds, it captures audio as well. At the end it writes the
+  /// manifest. Any step's error aborts the run, so a partial capture never
+  /// writes a manifest.
   pub fn run(&mut self) -> Result<()> {
     self.capture_closure()?;
     if self.kinds.wants(Kind::Gpu) {
@@ -80,13 +82,13 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
-  /// Captures the shared library closure — the merged GPU+audio dependency
-  /// walk that both kinds draw from, which is why this runs for every request,
-  /// not just GPU ones. Each per-architecture pass gets an `Env` narrowed to
-  /// one architecture, runs the pipeline against it, and folds the result into
-  /// `captured`: the per-architecture manifest entry plus the set of libraries
-  /// taken (which the ICD rewrite and audio pass read later). Each
-  /// architecture's tally and loader override are printed to stderr.
+  /// Captures the shared library closure, the merged GPU+audio dependency walk
+  /// that both kinds draw from. That walk explains the run on every request,
+  /// including ones that omit GPU. Each per-architecture pass gets an `Env`
+  /// narrowed to one architecture and runs the pipeline against it. The pass
+  /// folds the result into `captured`: the per-architecture manifest entry plus
+  /// the set of libraries taken, which the ICD rewrite and audio pass read
+  /// later. Each architecture's tally and loader override print to stderr.
   fn capture_closure(&mut self) -> Result<()> {
     eprintln!("flatcapsule: arches: {}", self.arches.iter().map(|a| a.tuple).collect::<Vec<_>>().join(", "));
 
@@ -115,9 +117,9 @@ impl<'e> Resolver<'e> {
   }
 
   /// Rewrites the host's Vulkan ICD manifests for the captured drivers and
-  /// folds the resulting mount into `binds`. Runs after every architecture is
-  /// captured because it acts on the full set of taken libraries. See `icd`
-  /// for the rewrite itself.
+  /// folds the resulting mount into `binds`. It runs after every architecture
+  /// capture, because it acts on the full set of taken libraries. See `icd` for
+  /// the rewrite.
   fn rewrite_icds(&mut self) -> Result<()> {
     let bind = icd::IcdRewriter::new(self.env)
       .run(&self.captured)
@@ -127,9 +129,9 @@ impl<'e> Resolver<'e> {
   }
 
   /// Arranges the captured GBM backends and folds the resulting mounts into
-  /// `binds`. Runs after every architecture is captured because whether a
-  /// backend ships depends on what each architecture took. See
-  /// `gpu::Relocation` for the arrangement itself.
+  /// `binds`. It runs after every architecture capture. The choice of each
+  /// architecture determines whether a backend goes out. See `gpu::Relocation`
+  /// for the arrangement.
   fn relocate_gbm(&mut self) -> Result<()> {
     let binds = crate::gpu::Relocation::new(self.env)
       .run(&self.captured)
@@ -138,11 +140,11 @@ impl<'e> Resolver<'e> {
     Ok(())
   }
 
-  /// Captures the audio stack: relocates the bridge plugins, points ALSA at the
-  /// host's sound server, and mirrors the audio data and firmware trees.
-  /// Capturing the client libraries alone is not enough — those extra pieces
-  /// are what let an unmodified client reach the host's audio. Folds the
-  /// pass's mounts into `binds` and keeps the detected server for the
+  /// Captures the audio stack. It relocates the bridge plugins and points ALSA
+  /// at the host's sound server. It also mirrors the audio data and firmware
+  /// trees. Client-library capture alone cannot complete the job, since those
+  /// extra pieces let an unmodified client reach the host's audio. The pass
+  /// folds its mounts into `binds` and keeps the detected server for the
   /// manifest's audio record. See `audio` for the steps.
   fn capture_audio(&mut self) -> Result<()> {
     let outcome = crate::audio::Pipeline::new(self.env)
@@ -155,9 +157,10 @@ impl<'e> Resolver<'e> {
   }
 
   /// Assembles the manifest from everything collected and writes it under the
-  /// output dir. The audio record is set only when audio was captured. This
-  /// is the producer side of the manifest contract: it states what was
-  /// captured and every mount it requires, not how a mount is performed.
+  /// output dir. The audio record appears when the run captured audio. This
+  /// method produces the producer side of the manifest contract. It states what
+  /// the run captured and every mount it requires. The consumer decides how to
+  /// perform a mount.
   fn write_manifest(&self) -> Result<()> {
     let top = Manifest {
       archs: self.captured.archs.clone(),

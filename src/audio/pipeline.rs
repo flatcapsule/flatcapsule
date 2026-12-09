@@ -1,20 +1,20 @@
-//! The audio arrangement step that follows capture: place the captured plugins
-//! where their loaders look, steer ALSA clients at the host's sound server, and
-//! make the host's audio data reachable inside the sandbox.
+//! The audio arrangement step that follows capture. It places the captured
+//! plugins where their loaders look and steers ALSA clients at the host's sound
+//! server. It also exposes the host's audio data inside the sandbox.
 //!
-//! Capturing the client libraries is only half the work — an application holding
-//! them still can't reach the host's sound server until they're placed where
-//! their loaders search and told which server to talk to. After every
-//! architecture is captured, this moves the captured plugins into the
-//! subdirectories their loaders search, writes a default-device redirect steering
-//! ALSA clients at whichever sound server the host runs, and makes the host's
-//! audio data — device profiles, server config, firmware topology — reachable
-//! inside the sandbox.
+//! Capturing the client libraries covers half the work. An application holding
+//! them still can't reach the host's sound server until the step places them
+//! where their loaders search and tells them which server to talk to. After
+//! every architecture undergoes capture, this moves the captured plugins into
+//! the subdirectories their loaders search. It writes a default-device redirect
+//! steering ALSA clients at whichever sound server the host runs. It then exposes
+//! the host's audio data, covering device profiles, server config, and firmware
+//! topology, inside the sandbox.
 //!
-//! The shape of all this is set by the one fact the application can't influence:
-//! which sound server owns the host session. That selects the redirect template
-//! and whether any redirect is written. The result is folded into the manifest.
-//! The audio counterpart to the Vulkan ICD rewrite.
+//! One fact the application can't influence shapes all this: which sound server
+//! owns the host session. That selects the redirect template and whether the step
+//! writes any redirect. The result folds into the manifest. This step mirrors the
+//! Vulkan ICD rewrite at the audio layer.
 
 use std::fs;
 use std::path::Path;
@@ -27,11 +27,11 @@ use crate::internal::tree_mirror::TreeMirror;
 use crate::manifest::{AudioServer, Bind, BindKind};
 use crate::outcome::{AudioOutcome, CapturePool};
 
-/// The redirect an ALSA client reads when the host session is owned by PipeWire.
+/// The redirect an ALSA client reads when PipeWire owns the host session.
 /// Software opening the system's default playback or capture device assumes plain
-/// ALSA hardware; this re-points those defaults at the captured PipeWire bridge so
-/// unmodified applications reach the running server. Used as the redirect body only
-/// when a live PipeWire server was found.
+/// ALSA hardware. This re-points those defaults at the captured PipeWire bridge so
+/// unmodified applications reach the running server. The step uses this body when
+/// it found a live PipeWire server.
 const TEMPLATE_CONF_PIPEWIRE: &str = r#"# Use PipeWire by default
 pcm.!default {
     type pipewire
@@ -43,11 +43,11 @@ ctl.!default {
 }
 "#;
 
-/// The redirect an ALSA client reads when the host session is owned by PulseAudio.
-/// Same purpose as the PipeWire form — steering the default playback and capture
-/// devices at the captured server bridge — but keeps a hardware fallback so a
-/// client still has somewhere to go if the server is unreachable. Used when a live
-/// PulseAudio server, and no PipeWire server, was found.
+/// The redirect an ALSA client reads when PulseAudio owns the host session.
+/// It matches the purpose of the PipeWire form, steering the default playback and
+/// capture devices at the captured server bridge, but keeps a hardware fallback
+/// so a client still has somewhere to go if the server goes offline. The step
+/// uses it when it found a live PulseAudio server and no PipeWire server.
 const TEMPLATE_CONF_PULSEAUDIO: &str = r#"# Use PulseAudio plugin hw
 pcm.!default {
     type pulse
@@ -63,32 +63,32 @@ ctl.!default {
 }
 "#;
 
-/// One family of captured audio plugins: the soname shape marking its members,
-/// the subdirectory its loader searches beneath each architecture's
-/// captured-library directory, and the name the manifest records. The two
-/// constants below are the whole set — which sonames belong to a family and where
-/// its loader looks are fixed by the upstream projects, not by any run.
+/// One family of captured audio plugins. Its soname shape marks the members, and
+/// its loader searches a subdirectory beneath each architecture's
+/// captured-library directory. The manifest records the family name. The
+/// constants below form the whole set. The upstream projects fix which sonames
+/// belong to a family and where its loader looks, not any run.
 struct PluginFamily {
-  /// The leading run every member's soname shares; with the `.so` suffix it's the
-  /// family's whole membership test, distinct enough to tell members from ordinary
-  /// captured libraries.
+  /// The leading run every member's soname shares. With the `.so` suffix it forms
+  /// the family's whole membership test, distinct enough to tell members from
+  /// ordinary captured libraries.
   soname_prefix: &'static str,
   /// The subdirectory, beneath each architecture's captured-library directory,
-  /// this family's loader searches — captured plugins are moved here so they're
-  /// reachable, not just present.
+  /// this family's loader searches. The step moves captured plugins here so a
+  /// loader can reach them, rather than finding them present.
   path_dir_loader: &'static str,
-  /// The family's tree as the emitted bind mounts it — a parent of the loader
-  /// directory for one family, the directory itself for the other, since the
-  /// consumer must bind what the loader's search is rooted at.
+  /// The family's tree as the emitted bind mounts it. One family binds a parent
+  /// of the loader directory, the other binds the directory itself, since the
+  /// consumer must bind whatever the loader's search roots at.
   path_rel_bind: &'static str,
-  /// The sandbox destinations this family's tree is bound at for one
-  /// architecture — every directory a host build might search.
+  /// The sandbox destinations where one architecture binds this family's tree,
+  /// covering every directory a host build might search.
   dirs_aliases: fn(&Arch) -> &'static [&'static str],
 }
 
 impl PluginFamily {
-  /// ALSA's bridge plugins — the adapters that let an ALSA client
-  /// speak to a modern sound server, loaded by ALSA from
+  /// ALSA's bridge plugins, the adapters that let an ALSA client
+  /// speak to a modern sound server. ALSA loads them from
   /// configuration at the moment a stream opens.
   const ALSA_BRIDGE: PluginFamily = PluginFamily {
     soname_prefix: "libasound_module_",
@@ -97,8 +97,8 @@ impl PluginFamily {
     dirs_aliases: |arch| arch.alsa_plugin_dirs_aliases,
   };
 
-  /// PipeWire's SPA plugins — the modular support pieces the server loads at
-  /// runtime rather than linking, without which the client library can't even
+  /// PipeWire's SPA plugins, the modular support pieces the server loads at
+  /// runtime rather than linking. Without them the client library can't even
   /// initialize.
   const SPA_SUPPORT: PluginFamily = PluginFamily {
     soname_prefix: "libspa-",
@@ -107,19 +107,19 @@ impl PluginFamily {
     dirs_aliases: |arch| arch.spa_plugin_dirs_aliases,
   };
 
-  /// Whether a captured soname belongs to this family — the shared
-  /// prefix-plus-`.so` shape both families are recognised by.
+  /// Reports whether a captured soname belongs to this family, which both
+  /// families recognise by the shared prefix-plus-`.so` shape.
   fn matches(&self, soname: &str) -> bool {
     soname.starts_with(self.soname_prefix) && soname.ends_with(".so")
   }
 }
 
 /// Runs the audio arrangement. The run context supplies the host, output, and
-/// bind-prefix locations every step reads; the detected sound server is fixed at
-/// the outset, since every later choice depends on it and it can't change mid-run;
-/// and the record of what was emitted fills in as each step completes, to hand to
-/// the resolver for the manifest. Holds the context by reference, so it neither
-/// owns nor outlives the run.
+/// bind-prefix locations every step reads. The detected sound server stays fixed
+/// at the outset, since every later choice depends on it and it can't change
+/// mid-run. The record of what the pass emitted fills in as each step completes,
+/// then goes to the resolver for the manifest. It holds the context by reference,
+/// so it neither owns nor outlives the run.
 pub struct Pipeline<'e> {
   env: &'e Env,
   server: AudioServer,
@@ -127,12 +127,13 @@ pub struct Pipeline<'e> {
 }
 
 impl<'e> Pipeline<'e> {
-  /// Prepares the arrangement. The one decision that shapes everything — which
-  /// sound server owns the host session — is settled here at construction rather
-  /// than rediscovered per step, so one answer governs the redirect template,
-  /// whether a redirect is written, and which server name reaches the manifest.
-  /// Detection inspects the live host session. The record of emitted artefacts
-  /// starts empty, carrying only the detected server until the steps run.
+  /// Prepares the arrangement. The constructor settles one fact that shapes
+  /// everything, namely which sound server owns the host session. It settles that
+  /// fact here rather than rediscovering it per step. One answer then governs the
+  /// redirect template, whether the pass writes a redirect, plus which server name
+  /// reaches the manifest. Detection inspects the live host session. The record of
+  /// emitted artefacts starts empty, carrying the detected server alone until the
+  /// steps run.
   pub fn new(env: &'e Env) -> Self {
     let server = AudioServer::detect();
     Self {
@@ -145,14 +146,15 @@ impl<'e> Pipeline<'e> {
     }
   }
 
-  /// Runs the whole arrangement and reports what it produced. Given the completed
-  /// capture's pooled record — the per-architecture results and the names of every
-  /// taken library — because the arrangement touches only those: a plugin is moved
-  /// only if it was captured, and the data and redirect work is driven by the
-  /// already-known server. Each step states the mounts its artefacts require, and
-  /// the collected whole is returned for the resolver to write into the manifest.
-  /// A step failure aborts the run with context; partial progress on disk is
-  /// harmless because every step is safe to repeat.
+  /// Runs the whole arrangement and reports what it produced. It takes the
+  /// completed capture's pooled record, the per-architecture results plus the
+  /// names of every taken library, because the arrangement touches no other
+  /// input. A plugin moves when the capture took it, and no plugin moves
+  /// otherwise. The data work and redirect work follow the already-known server.
+  /// Each step states the mounts its artefacts require, and the pass returns the
+  /// collected whole for the resolver to write into the manifest. A step failure
+  /// aborts the run with context. Partial progress on disk causes no harm,
+  /// because the pass can repeat every step.
   pub fn run(mut self, captured: &CapturePool) -> Result<AudioOutcome> {
     let mut binds: Vec<Bind> = Vec::new();
     binds.extend(
@@ -182,15 +184,15 @@ impl<'e> Pipeline<'e> {
   }
 
   /// Capture leaves every taken library side by side in one flat directory per
-  /// architecture, but a plugin loader doesn't look there — it searches a
-  /// specific subdirectory it owns. This moves one family's plugins to where
-  /// their loader will find them, and emits one mount per architecture that
-  /// had any, destined for that architecture's alias directories.
+  /// architecture, but a plugin loader doesn't look there. It searches a specific
+  /// subdirectory it owns. This moves one family's plugins to where their loader
+  /// will find them. It emits one mount per architecture that had any and points
+  /// that mount at the architecture's alias directories.
   ///
-  /// A plugin sought but never resolved on a given architecture — common on a
-  /// mixed-architecture host where the secondary architecture's plugins aren't
-  /// installed — is skipped silently, matching the walk's tolerance for absent
-  /// entry points.
+  /// The pass skips a plugin that it sought but never resolved on an
+  /// architecture, and raises no error. That case proves common on a
+  /// mixed-architecture host where the secondary architecture lacks those
+  /// plugins, and matches the walk's tolerance for absent entry points.
   fn relocate_plugins(&self, captured: &CapturePool, family: &PluginFamily) -> Result<Vec<Bind>> {
     let mut binds: Vec<Bind> = Vec::new();
     for arch in &captured.archs {
@@ -202,9 +204,9 @@ impl<'e> Pipeline<'e> {
         }
         let path_link_src = path_dir_lib_arch.join(soname);
         if path_link_src.symlink_metadata().is_err() {
-          // The plugin was a seed but didn't resolve on this arch (e.g. a
-          // multilib host where 32-bit plugins aren't installed). Skip silently
-          // — this matches the walker's tolerance for missing seeds.
+          // The plugin started as a seed but didn't resolve on this arch (e.g. a
+          // multilib host where 32-bit plugins stay absent). Skip without an
+          // error, matching the walker's tolerance for missing seeds.
           continue;
         }
         let path_dir_dest = path_dir_lib_arch.join(family.path_dir_loader);
@@ -233,10 +235,10 @@ impl<'e> Pipeline<'e> {
   /// Writes the config drop-in that makes an unaware ALSA client open the host's
   /// sound server instead of raw hardware. The body and filename follow from which
   /// server owns the host session, settled when the arrangement began. A host with
-  /// no modern sound server needs no steering — plain ALSA already works — so
-  /// nothing is written and nothing is emitted, leaving no stray directory. The
+  /// no modern sound server needs no steering, since plain ALSA already works, so
+  /// the pass writes nothing and emits nothing, leaving no stray directory. The
   /// emitted mount places the file at the same path inside the sandbox, so any
-  /// other drop-ins the rootfs ships beside it survive — a directory mount would
+  /// other drop-ins the rootfs carries beside it survive. A directory mount would
   /// mask them.
   fn write_conf(&self) -> Result<Option<Bind>> {
     let (str_filename, str_content) = match self.server {
@@ -258,10 +260,10 @@ impl<'e> Pipeline<'e> {
 
   /// Makes one of the host's audio data trees reachable inside the sandbox without
   /// copying it. The captured libraries read device profiles and server config at
-  /// runtime, and those files live only on the host; this reproduces the tree's
+  /// runtime, and those files live on the host alone. This reproduces the tree's
   /// shape under the output as links pointing back at the originals through the
   /// host-bind location, so the data stays current and unduplicated. When the host
-  /// has no such tree, nothing is made reachable and nothing is emitted. The
+  /// has no such tree, the pass makes nothing reachable and emits nothing. The
   /// emitted mount places the mirrored tree at `dst_abs`, the fixed sandbox path
   /// the captured libraries read the tree from.
   fn mirror_data(&self, src_rel: &str, dst_rel: &str, dst_abs: &str) -> Result<Option<Bind>> {
@@ -279,15 +281,16 @@ impl<'e> Pipeline<'e> {
     }))
   }
 
-  /// Makes the host's audio firmware topology reachable inside the sandbox, for the
+  /// Makes the host's audio firmware topology reachable inside the sandbox for the
   /// machines that need it. Systems with an Intel audio DSP load a topology
-  /// description at runtime that must match the host's; like the other data trees
-  /// it's reproduced as links pointing back at the host through the host-bind
-  /// location, not copied. The host keeps this in either of two places depending on
-  /// whether its system directories are merged, so both are tried and the first
-  /// that exists is used; the emitted mount lands at the merged-layout path either
-  /// way, which is where the sandbox's libraries look. Most machines have no such
-  /// DSP, so finding neither is the ordinary case and emits nothing, not a fault.
+  /// description at runtime that must match the host's. Like other data trees
+  /// this mirrors as links pointing back at the host through the host-bind
+  /// location rather than copying it. The host keeps this in either of two places
+  /// depending on whether its system directories merge. The pass tries both and
+  /// uses the first that exists. The emitted mount occupies the merged-layout path
+  /// either way so the sandbox's libraries can read it. Most machines have no such
+  /// DSP. Finding neither proves the ordinary case and emits nothing rather than
+  /// a fault.
   fn mirror_topology(&self) -> Result<Option<Bind>> {
     let candidates = ["usr/lib/firmware/intel/sof-tplg", "lib/firmware/intel/sof-tplg"];
     for candidate in candidates {
@@ -316,8 +319,8 @@ mod tests {
   use crate::outcome::AudioOutcome;
   use tempfile::TempDir;
 
-  /// Build a Pipeline over `env` with a chosen server, bypassing host detection
-  /// so `write_conf`/`mirror_data` can be exercised deterministically.
+  /// Builds a Pipeline over `env` with a chosen server, bypassing host detection
+  /// so `write_conf` and `mirror_data` run deterministically.
   fn pipeline_for(env: &Env, server: AudioServer) -> Pipeline<'_> {
     Pipeline {
       env,

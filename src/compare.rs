@@ -1,21 +1,22 @@
-//! Measures how two copies of a library — host and rootfs — diverge.
+//! Measures how two copies of a library, host and rootfs, diverge.
 //!
-//! Only one copy can go into the sandbox, and the choice is delicate: the host
-//! copy may be newer and the only one matching the kernel, yet the application's
-//! other libraries were linked against the rootfs ABI and must still find every
-//! symbol. Picking wrong crashes the program before its own code runs.
+//! One copy goes into the sandbox, and the choice stays delicate. The host
+//! copy may run newer and hold the sole match for the kernel, yet the
+//! application's other libraries link against the rootfs ABI and need every
+//! symbol present. A wrong pick crashes the program before its own code runs.
 //!
-//! A comparator looks at a pair from three progressively coarser angles — the
-//! versioned ABI a library publishes, the symbols it exports, and the version
-//! digits in its filename — each reducing its finding to one signed signal:
-//! toward the rootfs, toward the host, or indifferent. The decision step
-//! consults them in that order and stops at the first with a preference.
+//! A comparator reads a pair from three progressively coarser angles. It reads
+//! the versioned ABI a library publishes and the symbols it exports, then the
+//! version digits in its filename. Each reduces its finding to one signed
+//! signal. A positive value favours the rootfs copy. Negative values favour the
+//! host copy. Zero means no preference, so the next angle decides. The decision
+//! step consults them in that order and stops at the first with a preference.
 //!
-//! It measures divergence and nothing more: it doesn't know which architecture
-//! is in scope, why the capture was requested, or what the consumer does with
-//! the result. The knowledge that governs the measurement — which libraries form
-//! one family, which version names count — is policy and lives in its own
-//! module.
+//! It measures divergence and nothing more. It knows nothing of the
+//! architecture in scope. It stays blind to why the caller requested the
+//! capture, and to what the consumer does with the result. The knowledge that
+//! governs the measurement (which libraries form one family, which version
+//! names count) belongs to policy and lives in its own module.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -25,30 +26,33 @@ use anyhow::{Context, Result};
 use crate::policy::VersionFilter;
 use crate::shared_object::SharedObject;
 
-/// The three angles a pair of library copies is compared from, strongest first.
-/// Each measures how the rootfs and host copies diverge, reduced to one signed
-/// signal the decision step reads: positive favours keeping the rootfs copy,
-/// negative favours the host's, zero means no preference (defer to the next).
-/// The version and symbol angles share one "how do two sets of names differ"
-/// routine; only the filename angle, which reads nothing from inside the object,
-/// stands apart.
+/// The angles for comparing a pair of library copies, strongest first.
+/// Each measures how the rootfs and host copies diverge and reduces the
+/// finding to one signed signal the decision step reads. A positive value
+/// favours keeping the rootfs copy. Negative values favour the host's copy.
+/// Zero means no preference, so the next angle decides. The version and
+/// symbol angles share one routine for asking how two sets of names differ.
+/// The filename angle reads nothing from inside the object, so it stands
+/// apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparator {
-  /// Compares by the versioned ABI each copy publishes — the version names a
-  /// library declares are exactly the promises its callers were linked against,
-  /// so the copy offering every promise the other does and more is safer. The
-  /// most faithful measure, consulted first; when each side has names the other
-  /// lacks, the evidence is contradictory and it abstains.
+  /// Compares by the versioned ABI each copy publishes. The version names a
+  /// library declares carry the promises its callers link against, so a copy
+  /// offering every promise the other does and more stays safer. This angle
+  /// gives the most faithful measure, so the chain reads it first. When each
+  /// side has names the other lacks, the evidence turns contradictory and it
+  /// abstains.
   Versions,
-  /// Compares by the symbols each copy exports: a copy exporting a strict
-  /// superset of the other's entry points can satisfy every caller the other
-  /// could and some it couldn't. Coarser than the versioned ABI — it counts
-  /// symbols without regard to grouping — so it speaks only after Versions
+  /// Compares by the symbols each copy exports. A copy that exports a strict
+  /// superset of the other's entry points covers every caller the other covers
+  /// and some it misses. This angle stays coarser than the versioned ABI, since
+  /// it counts symbols without regard to grouping. It speaks after Versions
   /// abstains.
   Symbols,
-  /// Compares purely by the version numbers in the filenames. Reads nothing from
-  /// inside the library and is least authoritative — filenames can lie — so it's
-  /// the last resort, used only after both stronger angles abstain.
+  /// Compares purely by the version numbers in the filenames. It reads nothing
+  /// from inside the library and carries the least authority, since filenames can
+  /// lie. The chain consults this angle last, after both stronger angles
+  /// abstain.
   Filename,
 }
 
@@ -58,13 +62,14 @@ impl Comparator {
   /// preference.
   pub const CHAIN: [Comparator; 3] = [Comparator::Versions, Comparator::Symbols, Comparator::Filename];
 
-  /// Compares the rootfs copy against the host copy from this angle, as a signed
-  /// signal: positive favours the rootfs copy, negative the host's, zero is
-  /// indifference (defer to the next angle). The per-library version policy is
-  /// passed because only Versions needs it — it governs which published version
-  /// names count — and the others ignore it. A read failure is surfaced rather
-  /// than guessed past, since guessing past a missing or malformed object could
-  /// send the wrong copy in.
+  /// Compares the rootfs copy against the host copy from this angle and returns
+  /// a signed signal. A positive value favours the rootfs copy. Negative values
+  /// favour the host's copy. Zero means indifference, so the next angle
+  /// decides. The call passes the per-library version policy because Versions
+  /// alone reads it, since it governs which published version names count, and
+  /// the other angles ignore it. A read failure surfaces rather than hides,
+  /// since guessing past a missing or malformed object could send the wrong
+  /// copy in.
   pub fn compare(&self, path_file_rootfs: &Path, path_file_host: &Path, filter: &VersionFilter) -> Result<i32> {
     match self {
       Comparator::Versions => {
@@ -83,10 +88,11 @@ impl Comparator {
     }
   }
 
-  /// The signed reading shared by the Versions and Symbols angles: a name set
-  /// that is a strict superset of the other favours its owner; anything else
-  /// (equal, or each holding names the other lacks) is indifference. Kept here so
-  /// the two set-based angles stay one routine rather than two that could drift.
+  /// The signed reading the Versions and Symbols angles share. A name set that
+  /// holds a strict superset of the other favours its owner. Anything else
+  /// (equal sets, or each holding names the other lacks) means indifference.
+  /// This helper keeps the two set-based angles on one routine rather than two
+  /// that could drift.
   fn signed_difference(rootfs: &BTreeSet<String>, host: &BTreeSet<String>) -> i32 {
     let only_in_rootfs = rootfs.difference(host).count();
     let only_in_host = host.difference(rootfs).count();
@@ -99,10 +105,10 @@ impl Comparator {
     }
   }
 
-  /// The version namespace a library publishes, keeping only the names the policy
+  /// The version namespace a library publishes, keeping the names the policy
   /// admits. The names come from the ELF reader, which lifts the
-  /// version-definition table once; this strips the internal churn the policy
-  /// excludes, so host and rootfs namespaces are compared on equal terms.
+  /// version-definition table once. This function strips the internal churn the
+  /// policy excludes, so host and rootfs namespaces meet on equal terms.
   fn version_set(path_file: &Path, filter: &VersionFilter) -> Result<BTreeSet<String>> {
     let parsed = SharedObject::parse(path_file)?;
     Ok(
@@ -115,11 +121,11 @@ impl Comparator {
   }
 
   /// The exported entry points of a library, each keyed by name plus its bound
-  /// version so two versions of the same symbol aren't conflated. The C library's
-  /// private internal namespace (GLIBC_PRIVATE) is suppressed for the same reason
-  /// it's excluded from the version comparison: it's private bookkeeping, not a
-  /// promise to callers. This is what the Symbols angle compares against the other
-  /// copy.
+  /// version, so two versions of the same symbol stay distinct. This function
+  /// suppresses the C library's private internal namespace (GLIBC_PRIVATE).
+  /// The version comparison excludes that namespace for the same reason. It
+  /// holds private bookkeeping and promises nothing to callers. The Symbols
+  /// angle compares this set against the other copy.
   fn symbol_set(path_file: &Path) -> Result<BTreeSet<String>> {
     let parsed = SharedObject::parse(path_file)?;
     let mut out: BTreeSet<String> = BTreeSet::new();
@@ -158,10 +164,10 @@ impl Comparator {
     }
   }
 
-  /// The version a filename advertises: the run of digits after the `.so.`
-  /// suffix, split into ordered numeric components for place-by-place comparison.
-  /// A filename with no usable version digits yields None, the signal for no
-  /// evidence either way.
+  /// Extracts the version a filename advertises, meaning the run of digits
+  /// after the `.so.` suffix, split into ordered numeric components for
+  /// place-by-place comparison. A filename with no usable version digits
+  /// yields None, which signals no evidence either way.
   fn filename_version(path_file: &Path) -> Option<Vec<u32>> {
     let name = path_file.file_name()?.to_str()?;
     let after_so = name

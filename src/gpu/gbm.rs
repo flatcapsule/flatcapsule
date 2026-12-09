@@ -1,10 +1,11 @@
 //! Places the captured GBM backends where libgbm's loader looks, and states
 //! the mounts that put them there.
 //!
-//! libgbm dlopens its backend — `<drm-name>_gbm.so` for the device's kernel
-//! driver, then `dri_gbm.so` — from a directory compiled in per distribution,
-//! so the captured backends are gathered into a `gbm/` subdirectory and
-//! exposed at every directory a host build might search.
+//! libgbm dlopens its backend from a directory compiled in per distribution.
+//! The backend name starts with `<drm-name>_gbm.so` for the device's kernel
+//! driver and then falls back to `dri_gbm.so`. The captured backends then
+//! gather into a `gbm/` subdirectory and appear at every directory a host build
+//! might search.
 
 use std::fs;
 
@@ -15,36 +16,35 @@ use crate::env::Env;
 use crate::manifest::{Bind, BindKind};
 use crate::outcome::CapturePool;
 
-/// The subdirectory, beneath each architecture's captured-library directory,
-/// the captured backends are gathered into.
+/// The subdirectory beneath each architecture's captured-library directory that
+/// receives the captured backends.
 const PATH_DIR_BACKENDS: &str = "gbm";
 
-/// The suffix marking a captured soname as a GBM backend — the shape libgbm
-/// itself constructs backend names by.
+/// The suffix marking a captured soname as a GBM backend, the shape libgbm
+/// itself uses to construct backend names.
 const SONAME_SUFFIX: &str = "_gbm.so";
 
 /// Gathers the captured GBM backends into each architecture's `gbm/`
 /// subdirectory and states the mounts that make libgbm find them.
 pub struct Relocation<'e> {
-  /// The run's shared, read-only context — where the output tree is. Borrowed
-  /// because this step neither outlives the run nor changes it.
+  /// The run's shared context with no writes, which locates the output tree.
+  /// Borrowed because this step neither outlives the run nor changes it.
   env: &'e Env,
 }
 
 impl<'e> Relocation<'e> {
-  /// Binds the one piece of context the arrangement needs; no output is
-  /// touched until `run`.
+  /// Binds the one piece of context the arrangement needs, touching no output
+  /// until `run`.
   pub fn new(env: &'e Env) -> Self {
     Self { env }
   }
 
-  /// Runs the arrangement and returns one mount per architecture that shipped
-  /// at least one backend, destined for that architecture's alias directories.
+  /// Runs the arrangement and returns one mount per architecture that took at
+  /// least one backend, destined for that architecture's alias directories.
   ///
-  /// A backend must version-match the libgbm that dlopens it, so an
-  /// architecture's backends ship only when its `libgbm.so.1` was itself
-  /// taken from the host; otherwise the captured backend links are removed.
-  /// Safe to repeat.
+  /// A backend must version-match the libgbm that dlopens it, so the step keeps
+  /// an architecture's backends when the capture took its `libgbm.so.1` from
+  /// the host. Otherwise it removes the captured backend links. Safe to repeat.
   pub fn run(&self, captured: &CapturePool) -> Result<Vec<Bind>> {
     let mut binds: Vec<Bind> = Vec::new();
     for arch in &captured.archs {
@@ -57,9 +57,9 @@ impl<'e> Relocation<'e> {
         }
         let path_link_src = path_dir_lib_arch.join(soname);
         if path_link_src.symlink_metadata().is_err() {
-          // The backend was a seed but didn't resolve on this arch (e.g. a
-          // multilib host where 32-bit backends aren't installed). Skip
-          // silently — this matches the walker's tolerance for missing seeds.
+          // The backend started as a seed but didn't resolve on this arch (e.g.
+          // a multilib host where 32-bit backends never got installed). Skip it
+          // without comment, matching the walker's tolerance for missing seeds.
           continue;
         }
         if !libgbm_was_captured {
@@ -117,7 +117,7 @@ mod tests {
     pool
   }
 
-  /// Lay a captured-library dir with the given link names present.
+  /// Lay a captured-library dir with the link names from `names`.
   fn lay_links(tmp: &TempDir, names: &[&str]) {
     let dir = tmp.path().join("lib/x86_64-linux-gnu");
     fs::create_dir_all(&dir).unwrap();

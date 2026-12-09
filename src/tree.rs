@@ -1,19 +1,19 @@
 //! Resolves a library name or program loader to a concrete file within one
 //! filesystem tree.
 //!
-//! Resolution isn't a property of an architecture alone — it's a question about
-//! one architecture within one tree. The same architecture resolves a soname to
-//! a different file in the host tree than in the bundled rootfs, and the two
-//! follow symlinks under different rules: host-tree links lead out into the real
-//! filesystem, while rootfs links must stay within the root, since once that root
-//! is in place an absolute link points back at the root's own top, never out to
+//! Resolution depends on a specific architecture within a specific tree, not on
+//! the architecture alone. The same architecture resolves a soname to a different
+//! file in the host tree than in the bundled rootfs, and the two trees follow
+//! symlinks under different rules. Host-tree links lead out into the real
+//! filesystem. Rootfs links must stay within the root, since once that root takes
+//! its place an absolute link points back at the root's own top and never out to
 //! the host.
 //!
-//! This pairs an architecture with a root, carrying the one extra fact the two
-//! trees disagree on — whether links are confined. The static architecture facts
-//! stay on `Arch`; walking a real directory with them lives here. The dependency
-//! walk, the capture, and the inspection probe all resolve through a `Tree`
-//! rather than threading a root path and an architecture around.
+//! A `Tree` pairs an architecture with a root, and records the one extra fact the
+//! two trees disagree on, whether links stay confined. The static architecture
+//! facts stay on `Arch`, and walking a real directory with them lives here. The
+//! dependency walk, the capture, and the inspection probe all resolve through a
+//! `Tree` instead of threading a root path and an architecture around.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
@@ -24,28 +24,29 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::arch::Arch;
 
-/// One architecture viewed through one filesystem tree — the pairing every
-/// soname-to-file and loader resolution is really about. Borrows the
-/// architecture's static facts and the root it resolves within, and remembers
-/// the one thing the host and rootfs trees differ on: whether a symlink is
-/// followed out into the real filesystem or confined to the root. Holds no other
-/// state and lives only for one resolution; callers build one where they need it
-/// and discard it.
+/// One architecture viewed through one filesystem tree, the pairing every
+/// soname-to-file and loader resolution concerns. Borrows the architecture's
+/// static facts and the root it resolves within, and remembers the one point
+/// where the host and rootfs trees differ, whether a symlink leads out into the
+/// real filesystem or stays confined to the root. Holds no other state and lives
+/// for one resolution at a time, so callers build one where they need it and
+/// discard it.
 pub struct Tree<'a> {
   arch: &'static Arch,
   root: &'a Path,
   /// Whether symlinks resolve within the root rather than out into the real
-  /// filesystem. The host tree follows links as the running system does; the
-  /// rootfs tree confines them, since an absolute link inside a root about to
-  /// become `/` must lead back to the root's own top, not the surrounding host.
+  /// filesystem. The host tree follows links as the running system does, while
+  /// the rootfs tree confines them, since an absolute link inside a root destined
+  /// for `/` must lead back to the root's own top and never to the surrounding
+  /// host.
   confine_links: bool,
 }
 
 impl<'a> Tree<'a> {
   /// A view of the host filesystem for one architecture, where symlinks resolve
   /// out into the real filesystem as the running system follows them. The tree
-  /// the dependency walk and the inspection probe search, and the one the host
-  /// loader is resolved against.
+  /// the dependency walk and the inspection probe search, and the one against
+  /// which the host loader resolves.
   pub fn host(arch: &'static Arch, root: &'a Path) -> Self {
     Tree {
       arch,
@@ -54,9 +55,9 @@ impl<'a> Tree<'a> {
     }
   }
 
-  /// A view of the bundled rootfs for one architecture, where symlinks are
+  /// A view of the bundled rootfs for one architecture, where symlinks stay
   /// confined to the root. The tree the capture searches for a library's bundled
-  /// counterpart, and the one the loader-override destination is located within.
+  /// counterpart, and the one that holds the loader-override destination.
   pub fn rootfs(arch: &'static Arch, root: &'a Path) -> Self {
     Tree {
       arch,
@@ -65,21 +66,21 @@ impl<'a> Tree<'a> {
     }
   }
 
-  /// The architecture this tree resolves for — exposed so a result built over the
-  /// tree can name its architecture without carrying it separately.
+  /// The architecture this tree resolves for, exposed so a result built over the
+  /// tree need not hold a separate copy.
   pub fn arch(&self) -> &'static Arch {
     self.arch
   }
 
   /// Resolves a bare library name to the real file it stands for beneath this
-  /// tree's root. Used by the dependency walk to follow one library to the next,
-  /// by the capture to find a library's rootfs counterpart, and by the
-  /// diagnostics to report what a host offers. The architecture's search
-  /// locations are tried in priority order, and a candidate with the wrong
-  /// architecture's marking is passed over even when its name fits, so the file
-  /// returned is genuinely this architecture's. Returns the file's canonical,
+  /// tree's root. The dependency walk uses it to follow one library to the next,
+  /// and the capture uses it to find a library's rootfs counterpart. Diagnostics
+  /// also use it to report what a host offers. The method tries the
+  /// architecture's search locations in priority order and skips a candidate
+  /// whose marking names another architecture, even when its name fits, so the
+  /// returned file matches this architecture. Returns the file's canonical,
   /// link-free path. A name that matches nothing returns None rather than an
-  /// error, since a missing optional dependency is normal.
+  /// error, since a missing optional dependency needs no special case.
   pub fn lib(&self, soname: &str) -> Result<Option<PathBuf>> {
     for dir_search in self.arch.search_dirs {
       let path_candidate = self.root.join(dir_search).join(soname);
@@ -93,13 +94,14 @@ impl<'a> Tree<'a> {
     Ok(None)
   }
 
-  /// Finds the concrete file behind a release-shifting name: the first file in
-  /// this architecture's search locations whose name begins with the given stable
-  /// prefix and looks like a shared object, with the same wrong-architecture
-  /// marking check, so a 64-bit library isn't mistaken for the 32-bit one. Returns
-  /// the versioned filename found — the concrete thing a report shows a user. An
-  /// unreadable search location is skipped like an absent one, since a host
-  /// missing a location is normal. Nothing matching means the library is absent.
+  /// Finds the concrete file behind a release-shifting name. The method scans
+  /// this architecture's search locations. For each candidate whose name begins
+  /// with `prefix` and looks like a shared object, it applies the same
+  /// wrong-architecture marking check, so a 64-bit library never passes for the
+  /// 32-bit one, and returns the versioned filename found, the concrete thing a
+  /// report shows a user. The method skips an unreadable search location the same
+  /// way it skips an absent one, since a host that lacks a location needs no
+  /// special case. Nothing matching means the library stays absent.
   pub fn lib_by_prefix(&self, prefix: &str) -> Option<String> {
     for dir_search in self.arch.search_dirs {
       let path_dir = self.root.join(dir_search);
@@ -127,9 +129,9 @@ impl<'a> Tree<'a> {
   }
 
   /// Every file name in this architecture's search locations that matches
-  /// `pattern`, sorted. Used to expand a glob seed into the concrete sonames the
-  /// walk can resolve. A name that fails the architecture check is passed over,
-  /// and an unreadable location is skipped like an absent one.
+  /// `pattern`, sorted. Expands a glob seed into the concrete sonames the walk can
+  /// resolve. The method skips a name that fails the architecture check alongside
+  /// an unreadable location, treating both like an absent one.
   pub fn lib_names_matching(&self, pattern: &glob::Pattern) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for dir_search in self.arch.search_dirs {
@@ -152,14 +154,15 @@ impl<'a> Tree<'a> {
     names.into_iter().collect()
   }
 
-  /// Finds this tree's program loader for the architecture. In the host tree, the
-  /// concrete file behind the canonical loader name with every link followed on
-  /// the real filesystem — a plain outer path, because the consumer must read it
-  /// to set up its override before any sandbox view exists. In the rootfs tree,
-  /// the place (resolved within the root's own symlinks) where the host loader
-  /// must go to stand in for the bundled one. Either way, an unresolvable loader
-  /// is an error, since pairing a captured C library with a missing loader would
-  /// crash every program before it starts.
+  /// Finds this tree's program loader for the architecture. In the host tree, it
+  /// returns the concrete file behind the canonical loader name after following
+  /// every link on the real filesystem, a plain outer path. The consumer reads
+  /// that path while setting up its override. No sandbox view exists at that
+  /// point. In the rootfs tree, it returns the place that resolves within the
+  /// root's own symlinks, the spot where the host loader belongs in place of the
+  /// bundled one. Either way, an unresolvable loader raises an error, since
+  /// pairing a captured C library with a missing loader would crash every program
+  /// before it starts.
   pub fn ld_linux(&self) -> Result<PathBuf> {
     if self.confine_links {
       self.ld_linux_confined()
@@ -168,7 +171,7 @@ impl<'a> Tree<'a> {
     }
   }
 
-  /// The host-tree loader: the concrete file behind the canonical
+  /// Resolves the host-tree loader to the concrete file behind the canonical
   /// loader name, canonicalized on the real filesystem.
   fn ld_linux_real(&self) -> Result<PathBuf> {
     let interp_rel = self.arch.pt_interp.strip_prefix('/').unwrap_or(self.arch.pt_interp);
@@ -178,10 +181,11 @@ impl<'a> Tree<'a> {
       .map_err(|e| anyhow!("canonicalize {}: {}", path_candidate.display(), e))
   }
 
-  /// The rootfs-tree loader destination: tries the canonical loader name and each
-  /// alias, resolving each within the root's own symlinks, and returns the first
-  /// that ends at a real file. No real loader file for this architecture is an
-  /// error, since there would be nothing for the override to replace.
+  /// Resolves the rootfs-tree loader destination. The method tries the canonical
+  /// loader name and each alias. It resolves each within the root's own symlinks
+  /// and returns the first that ends at a real file. A missing real loader file
+  /// for this architecture raises an error, since the override would have nothing
+  /// to replace.
   fn ld_linux_confined(&self) -> Result<PathBuf> {
     let candidates = std::iter::once(self.arch.pt_interp).chain(self.arch.ld_linux_aliases.iter().copied());
     for candidate in candidates {
@@ -201,13 +205,13 @@ impl<'a> Tree<'a> {
   }
 
   /// Resolves a path to its true destination as the program inside the root would
-  /// see it: the root is treated as the top, so an absolute link inside the root
-  /// leads back to the root's own top and never escapes to the host. This locates
-  /// the loader destination honestly inside the root's symlinks — a naive
+  /// see it. The method treats the root as the top. An absolute link inside the
+  /// root leads back to the root's own top and never escapes to the host. This
+  /// locates the loader destination within the root's symlinks. A naive
   /// outer-filesystem resolution would chase an absolute link out of the root and
-  /// name a file the program never reaches — and the alias-preservation pass
-  /// resolves rootfs alias links through it under the same rule. Link-following
-  /// is bounded so a cycle can't trap the trace; it settles for the best place
+  /// name a file the program never reaches. The alias-preservation pass resolves
+  /// rootfs alias links through it under the same rule. Link-following stays
+  /// bounded so a cycle cannot trap the trace, which settles for the best place
   /// reached.
   pub(crate) fn canonicalize_in_root(&self, target: &Path) -> PathBuf {
     let mut remaining: VecDeque<OsString> = Self::path_components(target).into();
@@ -236,11 +240,11 @@ impl<'a> Tree<'a> {
     resolved
   }
 
-  /// A path reduced to the queue the in-root trace walks: its normal components
-  /// and parent-dir steps in order, with root markers and current-dir dots
-  /// dropped, since the trace re-anchors at the root's top itself. Both the
-  /// initial target and every link body are folded through this one routine, so
-  /// they can't be read differently.
+  /// Reduces a path to the queue the in-root trace walks. The queue holds the
+  /// normal components and parent-dir steps in order, with root markers and
+  /// current-dir dots dropped, since the trace re-anchors at the root's top
+  /// itself. The initial target and every link body both pass through this one
+  /// routine, so they cannot differ in interpretation.
   fn path_components(path: &Path) -> Vec<OsString> {
     let mut components: Vec<OsString> = Vec::new();
     for c in path.components() {
@@ -253,10 +257,10 @@ impl<'a> Tree<'a> {
     components
   }
 
-  /// Splices one link body into the trace. An absolute link restarts resolution
-  /// at the root's top — the rule that keeps a confined trace from escaping to the
-  /// host — and the link's own steps are queued ahead of whatever remained of the
-  /// original path, so they're walked next as the loader would.
+  /// Splices one link body into the trace. An absolute link restarts resolution at
+  /// the root's top, the rule that keeps a confined trace from escaping to the
+  /// host. The link's own steps join the queue ahead of whatever remains of the
+  /// original path, so they walk next as the loader would.
   fn link_splice(remaining: &mut VecDeque<OsString>, resolved: &mut PathBuf, link: &Path) {
     if link.is_absolute() {
       *resolved = PathBuf::from("/");
@@ -278,7 +282,7 @@ mod tests {
   #[test]
   fn lib_resolves_a_real_host_library() {
     let Some(arch) = amd64() else { return };
-    // libz is present in a standard amd64 search dir on the test host.
+    // libz exists in a standard amd64 search dir on the test host.
     if !Path::new("/usr/lib/x86_64-linux-gnu/libz.so.1").exists() {
       return;
     }
@@ -299,8 +303,8 @@ mod tests {
   #[test]
   fn host_ld_linux_resolves_when_present() {
     let Some(arch) = amd64() else { return };
-    // The host loader is at the architecture's canonical interp path; resolve it
-    // through the host tree exactly as the matched-pair logic does.
+    // The host loader sits at the architecture's canonical interp path. Resolve it
+    // through the host tree as the matched-pair logic does.
     let interp_rel = arch.pt_interp.strip_prefix('/').unwrap_or(arch.pt_interp);
     if !Path::new("/").join(interp_rel).exists() {
       return;

@@ -1,23 +1,24 @@
 //! Captures the host's GPU and audio userspace for a sandboxed application.
 //!
-//! A sandbox normally bundles one fixed copy of every library it needs, but
-//! two stacks can't be frozen that way: the GPU drivers must match the host
-//! kernel's graphics hardware, and the audio clients must match whichever
-//! sound server the host session runs. Bundling stale copies leaves the app
-//! unaccelerated or silent; the matching versions exist only on the host.
+//! A sandbox bundles one fixed copy of every library it needs by default, but
+//! two stacks defy that freezing. The GPU drivers must match the host
+//! kernel's graphics hardware. The audio clients must match whichever sound
+//! server the host session runs. Bundling stale copies leaves the app
+//! unaccelerated or silent because the matching versions live on the host
+//! alone.
 //!
-//! This crate reads the host and the bundled rootfs, compares each library on
-//! both sides for compatibility, and writes a per-architecture tree of
+//! This crate reads the host and the bundled rootfs and compares each library
+//! on both sides for compatibility. It then writes a per-architecture tree of
 //! symlinks pointing at the host plus a manifest describing what to bind and
-//! where. It never modifies the host or rootfs, loads captured code, or
-//! performs the binds — that last step is a separate consumer that reads the
+//! where. It modifies nothing on the host or rootfs and loads no captured
+//! code. The binds themselves belong to a separate consumer that reads the
 //! manifest.
 //!
-//! The modules below are the public surface the CLI drives: the run context,
+//! The modules below form the public surface the CLI drives: the run context,
 //! per-architecture facts, the dependency walk, the host-vs-rootfs decision,
 //! the capture and its alias preservation, the GPU and audio post-walks, the
-//! structured step outputs, the manifest schema, the diagnostics-only
-//! inspection mode, and the domain-agnostic file helpers.
+//! structured step outputs, the manifest schema, the inspection mode that
+//! stops at diagnostics, and the domain-agnostic file helpers.
 
 pub mod alias;
 pub mod arch;

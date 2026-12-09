@@ -1,7 +1,7 @@
-//! Performs the dependency walk for one architecture: from a set of entry-point
-//! libraries, expand across the host's dependency graph until every reachable
-//! library is found, producing the raw inventory the later steps decide over. It
-//! draws no host-vs-rootfs conclusions — only which libraries are reachable —
+//! Performs the dependency walk for one architecture. From a set of entry-point
+//! libraries it expands across the host's dependency graph until it reaches every
+//! reachable library, and produces the raw inventory the later steps decide over.
+//! It draws no host-vs-rootfs conclusions and reports which libraries it reached,
 //! leaving every keep-or-replace decision to the step that consumes its result.
 
 use std::collections::{HashSet, VecDeque};
@@ -15,14 +15,14 @@ use crate::shared_object::SharedObject;
 
 use super::Entry;
 
-/// State for one architecture's walk: the architecture-narrowed run context
-/// (used to resolve a library name to a host file), the queue of names still to
-/// examine, the record of what's already seen, and the inventory taking shape.
-/// The host graph has cycles — two libraries can depend on each other — so
-/// tracking both seen names and seen files keeps the walk from looping or
-/// listing a library twice. The architecture is fixed for the walk: each has its
-/// own, and a name resolves to a different file per architecture, so mixing them
-/// would corrupt the inventory.
+/// State for one architecture's walk. It holds the architecture-narrowed run
+/// context that resolves a library name against a host file. It also holds the
+/// queue of names still awaiting examination and the record of names already
+/// seen. A final field collects the inventory as it takes shape. The host graph
+/// has cycles, so two libraries can depend on each other. Tracking both seen names
+/// and seen files stops the walk from looping or listing a library twice. Each
+/// architecture pins this state because a name resolves to a different file per
+/// architecture and mixing them would corrupt the inventory.
 pub(crate) struct Walker<'e> {
   env: ArchEnv<'e>,
   queue: VecDeque<String>,
@@ -32,13 +32,14 @@ pub(crate) struct Walker<'e> {
 }
 
 impl<'e> Walker<'e> {
-  /// Primes a walk for one architecture from the given entry points — the exact
-  /// names and globs that name a stack's userspace surface but that nothing in
-  /// the closure formally depends on, so they'd never be reached on their own.
-  /// An exact seed queues as written; a glob seed expands against this
-  /// architecture's host search locations before anything is queued. Each name
-  /// is queued once: the GPU and audio seed lists overlap, and a duplicate would
-  /// be re-examined needlessly. Does not run the walk; only readies it.
+  /// Primes a walk for one architecture from the entry points, the exact names
+  /// and globs that name a stack's userspace surface but that nothing in the
+  /// closure formally depends on. Those seeds never surface on their own. An
+  /// exact seed queues as written, while a glob seed expands against this
+  /// architecture's host search locations before anything joins the queue. Each
+  /// name enters the queue once: the GPU and audio seed lists overlap, and a
+  /// duplicate would cost a needless re-examination. It does not run the walk
+  /// here and readies it for a later call.
   pub fn new(env: ArchEnv<'e>, seeds: &[Seed]) -> Self {
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut visited_sonames: HashSet<String> = HashSet::new();
@@ -70,15 +71,15 @@ impl<'e> Walker<'e> {
     }
   }
 
-  /// Runs the walk to completion and returns the inventory: every host library
-  /// reachable from the seeds, each as the matched name paired with the real
-  /// file it resolved to. Names that resolve to no file — an optional dependency
-  /// the host lacks — are skipped silently, since a missing optional library is
-  /// normal. Two kinds of name are dropped before any disk lookup: the
-  /// kernel-supplied pseudo-libraries that back no file, and the host's program
-  /// loader, which travels separately as a matched pair with the C library.
-  /// Returns the raw inventory the capture then compares against the bundled
-  /// rootfs library by library.
+  /// Runs the walk until the queue empties and returns the inventory. That
+  /// inventory lists every host library reachable from the seeds, each as the
+  /// matched name paired with the real file it resolved to. A name that resolves
+  /// to no file, such as an optional dependency the host lacks, disappears
+  /// without complaint, since a missing optional library looks normal. The walk
+  /// also drops the kernel-supplied pseudo-libraries that back no file and the
+  /// host's program loader, which travels separately as a matched pair with the C
+  /// library. The result supplies the raw inventory the capture then compares
+  /// against the bundled rootfs library by library.
   pub fn run(mut self) -> Result<Vec<Entry>> {
     while let Some(soname) = self.queue.pop_front() {
       if Self::is_vdso(&soname) || self.env.arch.is_runtime_linker(&soname) {
@@ -104,10 +105,10 @@ impl<'e> Walker<'e> {
     Ok(self.closure)
   }
 
-  /// Whether a name is one of the kernel's virtual shared object aliases — a
-  /// library the kernel maps into every process, backing no file on disk. Such a
-  /// name is dropped before any host lookup, which could only fail, and there is
-  /// nothing to capture anyway.
+  /// Whether a name belongs to the kernel's virtual shared object aliases, a
+  /// library the kernel maps for every process and that backs no file on disk.
+  /// The walk drops such a name before any host lookup, which would fail, and
+  /// leaves nothing to capture anyway.
   fn is_vdso(soname: &str) -> bool {
     matches!(soname, "linux-vdso.so.1" | "linux-gate.so.1" | "linux-vdso32.so.1" | "linux-vdso64.so.1")
   }

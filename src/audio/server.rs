@@ -1,15 +1,14 @@
 //! Detects which sound server owns the host session.
 //!
-//! On Linux desktop, audio reaches one of a few sound servers — the modern one,
-//! the legacy one it replaced, or, when neither runs, the bare kernel interface.
-//! Which owns the session isn't static: it depends on what daemon is listening
-//! right now. Capturing the audio userspace correctly hinges on the answer, since
-//! each server wants a different client stack, plugins, and redirect. The enum
-//! itself is a manifest schema type; what lives here is only finding which case
-//! is true, by looking for a sound server accepting connections in the session's
-//! runtime area. The result is read at the start of audio capture (it governs the
-//! redirect template and what reaches the manifest) and again by the inspection
-//! report.
+//! On Linux desktop, audio reaches one of its sound servers, whether the modern
+//! one, the legacy one it replaced, or the bare kernel interface when neither
+//! runs. Which owns the session changes over time, since it depends on the daemon
+//! listening right now. That answer shapes audio-user-space capture, because each
+//! server wants its own client stack, plugins, and redirect. The enum itself
+//! carries a manifest schema type. This file finds which case holds, by looking
+//! for a sound server that accepts connections in the session's runtime area. The
+//! result feeds the start of audio capture (it governs the redirect template and
+//! what reaches the manifest) and the inspection report after that.
 
 use std::env;
 use std::os::unix::net::UnixStream;
@@ -20,11 +19,12 @@ use crate::manifest::AudioServer;
 impl AudioServer {
   /// Detects which sound server the current session talks to, the question every
   /// later audio decision depends on. The session advertises where its per-user
-  /// sockets live; when that's missing, the conventional per-user location from
-  /// the caller's UID stands in, so detection still has somewhere to look on a
-  /// bare login. Never fails — every host is one of the three cases, worst case
-  /// the fallback to the kernel. The audio capture asks once at the outset so one
-  /// answer governs the run, and the inspection report asks it to tell the user.
+  /// sockets live. When that advertisement goes missing, the conventional per-user
+  /// location from the caller's UID stands in, so detection still has a place to
+  /// search on a bare login. This never fails: every host belongs to one of three
+  /// cases, and the kernel fallback covers the worst case. The audio capture asks
+  /// once at the outset so one answer governs the run. The inspection report also
+  /// asks it to tell the user.
   pub fn detect() -> AudioServer {
     let path_dir_runtime = env::var_os("XDG_RUNTIME_DIR")
       .map(PathBuf::from)
@@ -32,13 +32,14 @@ impl AudioServer {
     Self::detect_in(&path_dir_runtime)
   }
 
-  /// Decides which sound server is live within one runtime directory, without
-  /// consulting the session environment. The two real servers can coexist, so the
-  /// modern one is checked first and chosen whenever it answers; only when it's
-  /// silent is the legacy one considered, and only when both are silent does
-  /// detection conclude there's no daemon and audio must reach the kernel
-  /// directly. Taking the directory as an argument makes the preference order
-  /// testable against a constructed environment rather than the machine's session.
+  /// Decides which sound server runs live within one runtime directory, without
+  /// consulting the session environment. The modern and legacy servers can
+  /// coexist, so the modern one gets the first check and wins whenever it answers.
+  /// Detection considers the legacy server when the modern one stays silent. When
+  /// both stay silent, it concludes that no daemon runs, so audio must reach the
+  /// kernel directly. Taking the directory as an argument makes the preference
+  /// order testable against a constructed environment rather than the machine's
+  /// session.
   pub fn detect_in(path_dir_runtime: &Path) -> AudioServer {
     if Self::socket_live(&path_dir_runtime.join("pipewire-0")) {
       return AudioServer::Pipewire;
@@ -49,23 +50,23 @@ impl AudioServer {
     AudioServer::AlsaOnly
   }
 
-  /// Whether something is actually listening at a socket path, not just a leftover
-  /// file. A crashed daemon often leaves its socket file behind, and its existence
-  /// alone would falsely announce a live server; the only trustworthy signal is
-  /// whether a connection succeeds — a stale file refuses, a listening daemon
-  /// answers.
+  /// Whether something listens at a socket path, rather than a leftover file. A
+  /// crashed daemon often leaves its socket file behind, and its mere existence
+  /// would announce a live server by mistake. The sole trustworthy signal comes
+  /// from whether a connection succeeds: a stale file refuses, while a listening
+  /// daemon answers.
   fn socket_live(path: &Path) -> bool {
     UnixStream::connect(path).is_ok()
   }
 
   /// The caller's own UID, needed to name the conventional per-user runtime
-  /// location when the session advertised none. Reads only this process's identity
-  /// and can't fail.
+  /// location when the session advertised none. It reads no identity beyond this
+  /// process's own and cannot fail.
   fn getuid() -> u32 {
     unsafe extern "C" {
       fn getuid() -> u32;
     }
-    // SAFETY: getuid() reads only this process's UID and cannot fail.
+    // SAFETY: getuid() reads this process's UID and nothing else, and cannot fail.
     unsafe { getuid() }
   }
 }
@@ -78,11 +79,11 @@ mod tests {
   use std::os::unix::net::UnixListener;
   use tempfile::TempDir;
 
-  // Tests do not mutate `XDG_RUNTIME_DIR` — cargo runs tests on a thread pool
-  // and env-var mutation would race. They target `detect_in`, which takes a
-  // path, so each test gets its own tempdir. Detection probes via
-  // `UnixStream::connect`, so fixtures bind a real `UnixListener` held alive
-  // (via `_listener`) until the test completes.
+  // Tests avoid mutating `XDG_RUNTIME_DIR`, because cargo runs tests on a thread
+  // pool and env-var mutation would race. The tests target `detect_in` instead.
+  // That function takes a path, so each test gets its own tempdir. Detection probes via
+  // `UnixStream::connect`, so fixtures bind a real `UnixListener` and keep it
+  // alive through `_listener` until the test completes.
 
   #[test]
   fn detect_in_alsa_only_when_no_sockets() {
@@ -120,9 +121,9 @@ mod tests {
 
   #[test]
   fn detect_in_alsa_only_when_pulse_socket_is_stale_file() {
-    // A stale leftover from a crashed daemon: the file exists at the socket
-    // path but no listener is bound. The connect probe must see through this
-    // and fall back to AlsaOnly rather than misidentify.
+    // A stale leftover from a crashed daemon: the file sits at the socket path
+    // but no listener holds it open. The connect probe must see through this and
+    // fall back to AlsaOnly rather than misidentify.
     let tmp = TempDir::new().expect("tempdir");
     fs::create_dir_all(tmp.path().join("pulse")).unwrap();
     File::create(tmp.path().join("pulse/native")).expect("create stale file");

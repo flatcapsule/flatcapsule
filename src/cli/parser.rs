@@ -1,8 +1,9 @@
 //! Defines the command-line grammar and parses it into validated values for the
-//! rest of the program: the subcommands, their options, and defaults. Does only
-//! the checking that needs nothing but the words — syntax and obvious
-//! contradictions; anything that needs the host or rootfs is decided
-//! downstream. Knows nothing of dependency walks, comparison, or the manifest.
+//! rest of the program. The grammar declares each subcommand together with its
+//! options and their defaults. It performs the checking that needs nothing but
+//! the words: syntax and obvious contradictions. Anything that needs the host or
+//! rootfs waits for a downstream decision. It knows nothing of dependency walks,
+//! comparison, or the manifest.
 
 use std::path::PathBuf;
 
@@ -22,42 +23,43 @@ pub struct Cli {
   pub cmd: Cmd,
 }
 
-/// What flatcapsule can be asked to do. The arms differ in kind: `Generate`
-/// writes output, `Analyze` only reads — so whether a run may write is decided
-/// the moment the command line is parsed.
+/// What flatcapsule can do. The arms differ in kind: `Generate` writes output,
+/// while `Analyze` reads. The parse of the command line settles whether a run
+/// may write.
 #[derive(Subcommand)]
 pub enum Cmd {
   /// Capture the host's GPU and audio userspace into per-arch symlink trees,
-  /// generated config, mirrored data, and a manifest. The only operation that
+  /// generated config, mirrored data, and a manifest. The sole operation that
   /// writes output.
   Generate(GenerateArgs),
-  /// Inspect the host read-only — what a capture would find — without a rootfs
-  /// or writing anything. Pick the GPU or audio side.
+  /// Inspect the host without writing or a rootfs, showing what a capture would
+  /// find. Pick the GPU or audio side.
   Analyze {
     #[command(subcommand)]
     action: AnalyzeAction,
   },
 }
 
-/// Which side of the host to inspect. Graphics and audio are separate stacks
+/// Which side of the host to inspect. Graphics and audio form separate stacks
 /// answering different questions, so the user picks the one they care about.
 #[derive(Subcommand)]
 pub enum AnalyzeAction {
-  /// Inspect the host's GPU side: devices present, each one's vendor and kernel
-  /// driver, and whether the matching userspace driver exists per architecture.
+  /// Inspect the host's GPU side. The report lists the devices present, with
+  /// each one's vendor and kernel driver. It also asks whether the matching
+  /// userspace driver exists per architecture.
   Gpu(AnalyzeGpuArgs),
   /// Inspect the host's audio side: the running sound server, and whether the
   /// audio client libraries exist per architecture.
   Audio(AnalyzeAudioArgs),
 }
 
-/// Arguments for the graphics inspection: the host filesystem, the
-/// architectures to check, and the output format. No rootfs and no output dir —
-/// inspection never writes.
+/// Arguments for the graphics inspection name the host filesystem and the
+/// output format, while callers pick the architectures to check. Inspection
+/// writes nothing, so it takes no rootfs and no output dir.
 #[derive(clap::Args)]
 pub struct AnalyzeGpuArgs {
-  /// Filesystem to treat as the host, where the GPU driver libraries are looked
-  /// for (default `/`).
+  /// Filesystem to treat as the host, where the GPU driver libraries live
+  /// (default `/`).
   #[arg(long, default_value = "/")]
   pub host: PathBuf,
 
@@ -70,14 +72,15 @@ pub struct AnalyzeGpuArgs {
   pub format: Format,
 }
 
-/// Arguments for the audio inspection: the host filesystem, the architectures
-/// to check, and the output format. Like the graphics inspection, it never
-/// writes.
+/// Arguments for the audio inspection name the host filesystem and the output
+/// format, while callers pick the architectures to check. Like the graphics
+/// inspection, this one writes nothing, so it takes no rootfs and no output
+/// dir.
 #[derive(clap::Args)]
 pub struct AnalyzeAudioArgs {
-  /// Filesystem to treat as the host, where the audio client libraries are
-  /// looked for (default `/`). The sound server is always detected from the
-  /// live session, regardless of this path.
+  /// Filesystem to treat as the host, where the audio client libraries live
+  /// (default `/`). Detection always reads the sound server from the live
+  /// session, regardless of this path.
   #[arg(long, default_value = "/")]
   pub host: PathBuf,
 
@@ -90,14 +93,14 @@ pub struct AnalyzeAudioArgs {
   pub format: Format,
 }
 
-/// Arguments for a capture. From these the run context is built and the capture
-/// choices are set: which architectures and which stacks. States what to compare
-/// against (`rootfs`), where to write (`out`), and where the captured libraries
-/// will be found inside the sandbox (`host_prefix`).
+/// Arguments for a capture. They build the run context and settle the capture
+/// choices: which architectures and which stacks. They state what to compare
+/// against (`rootfs`) and where to write (`out`). They also name where the
+/// sandbox will expose the captured libraries (`host_prefix`).
 #[derive(clap::Args)]
 pub struct GenerateArgs {
-  /// The application's bundled rootfs to compare against (read-only). Each host
-  /// library is weighed against this tree's copy.
+  /// The application's bundled rootfs to compare against, with writes forbidden.
+  /// Each host library meets this tree's copy in the comparison.
   #[arg(value_name = "ROOTFS")]
   pub rootfs: PathBuf,
 
@@ -111,9 +114,9 @@ pub struct GenerateArgs {
   #[arg(long, default_value = "/")]
   pub host: PathBuf,
 
-  /// Sandbox-side path where the host filesystem is mounted at runtime (default
-  /// `/run/host`). Captured libraries are symlinks under this prefix; must be
-  /// absolute.
+  /// Sandbox-side path where the host filesystem appears at runtime (default
+  /// `/run/host`). Captured libraries become symlinks under this prefix.
+  /// Callers must pass an absolute path.
   #[arg(long, default_value = "/run/host")]
   pub host_prefix: PathBuf,
 
@@ -122,31 +125,31 @@ pub struct GenerateArgs {
   #[arg(long = "arch")]
   pub arches: Vec<String>,
 
-  /// Stacks to capture: `gpu`, `audio`, or `all` (default). `all` cannot be
-  /// combined with the others.
+  /// Stacks to capture: `gpu`, `audio`, or `all` (default). `all` admits no
+  /// other value.
   #[arg(long = "kind", value_enum)]
   pub kinds: Vec<GenerateKind>,
 }
 
-/// One value for `--kind`. The user may give several; together they name the
-/// stacks to capture. Graphics and audio are separate stacks with separate
-/// pipelines; `all` is a convenience for both.
+/// One value for `--kind`. The user may give more than one, and together they
+/// name the stacks to capture. Graphics and audio form separate stacks with
+/// separate pipelines. `all` bundles both for convenience.
 #[derive(Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
 pub enum GenerateKind {
-  /// Capture only the graphics stack.
+  /// Capture the graphics stack alone.
   Gpu,
-  /// Capture only the audio stack.
+  /// Capture the audio stack alone.
   Audio,
-  /// Capture every stack — same as gpu + audio (default).
+  /// Capture every stack, same as gpu + audio (default).
   All,
 }
 
 impl GenerateArgs {
   /// Reduces the repeated, possibly-empty `--kind` choices to a definite set.
-  /// Empty means all; specific choices mean exactly those; `all` means
-  /// everything, but only on its own — pairing it with a narrower choice is
-  /// refused here rather than producing a silently wrong capture. The result is
-  /// never empty, so downstream can assume at least one stack.
+  /// Empty means all, and specific choices mean those given. `all` means
+  /// everything but stands alone, since pairing it with a narrower choice fails
+  /// here rather than yielding a wrong capture without warning. The result
+  /// never comes out empty, so downstream can assume at least one stack.
   pub fn kinds_resolve(&self) -> Result<KindSet> {
     let kinds = &self.kinds;
     if kinds.contains(&GenerateKind::All) {
@@ -155,8 +158,8 @@ impl GenerateArgs {
       }
       return Ok(KindSet::all());
     }
-    // `All` is handled above, so only the narrow choices remain; mapping `All`
-    // to None here keeps the match total.
+    // The code above handles `All`, so the narrow choices remain. Mapping
+    // `All` to None here keeps the match total.
     let chosen: Vec<Kind> = kinds
       .iter()
       .filter_map(|k| match k {

@@ -1,30 +1,28 @@
 //! Preserves the rootfs library names orphaned by the loader override.
 //!
-//! When the host C library is captured, the consumer overrides the rootfs's
-//! program loader with the host's — the matched pair. That swap silently
-//! replaces the loader's compiled-in search directories with the host
-//! distribution's, which need not match the rootfs's layout (a Debian rootfs
-//! keeps its libraries in /usr/lib/x86_64-linux-gnu; an Arch host's loader
-//! searches /usr/lib). Most names survive the swap anyway: whatever the
-//! rootfs's ld.so.cache serves resolves identically under either loader.
-//! What the cache does not serve resolved, before the swap, only through the
-//! rootfs loader's compiled-in directories — and after it, through nothing:
-//! the program dies before its entry point on a library that sits in the
-//! rootfs the whole time. Two real shapes of such orphans: an alias symlink
-//! whose name ldconfig refuses to index (libsndio.so.7.0 → libsndio.so.7.2,
-//! soname libsndio.so.7), and an alternatives-style link created by a
-//! post-install script after the cache was built (liblapack.so.3 →
-//! lapack/liblapack.so.3).
+//! When the capture takes the host C library, the consumer overrides the
+//! rootfs's program loader with the host's, a matched pair. That swap replaces
+//! the loader's compiled-in search directories with the host distribution's,
+//! which need not match the rootfs's layout. A Debian rootfs keeps its libraries
+//! in /usr/lib/x86_64-linux-gnu, while an Arch host's loader searches /usr/lib.
+//! Most names survive the swap anyway, since whatever the rootfs's ld.so.cache
+//! serves resolves identically under either loader. What the cache does not
+//! serve resolved, before the swap, through the rootfs loader's compiled-in
+//! directories alone, and after it, through nothing, so the program dies before
+//! its entry point on a library that sits in the rootfs the whole time. Such
+//! orphans take recognizable shapes, such as an alias symlink whose name
+//! ldconfig refuses to index (libsndio.so.7.0 → libsndio.so.7.2 with soname
+//! libsndio.so.7), or an alternatives-style link a post-install script creates
+//! after the cache build (liblapack.so.3 → lapack/liblapack.so.3).
 //!
-//! This pass re-homes exactly those names. The rootfs's own cache file is
-//! read as the ground truth of what the cache serves; every versioned
-//! library name present in a search directory but absent from the cache is
-//! emitted into the captured-library directory — the one directory the
-//! consumer already puts on the loader's search path — as a symlink to the
-//! name's own rootfs path, so it resolves to the very file the rootfs loader
-//! would have delivered. Names an emitted capture link already claims are
-//! left to the host's copy; the program loader's own names are left to the
-//! override that handles them.
+//! This pass re-homes those names. The rootfs's own cache file provides the
+//! ground truth of what the cache serves. Every versioned library name present
+//! in a search directory but absent from the cache goes into the
+//! captured-library directory, the one directory the consumer already puts on
+//! the loader's search path, as a symlink to the name's own rootfs path, so it
+//! resolves to the same file the rootfs loader would have delivered. Names an
+//! emitted capture link already claims yield to the host's copy while the program
+//! loader's own names yield to the override that handles them.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -35,30 +33,29 @@ use anyhow::{Context, Result};
 use crate::env::ArchEnv;
 use crate::ldcache::LdCache;
 
-/// One architecture's alias-preservation pass: scans the rootfs library
-/// directories against the rootfs's loader cache and emits into the
-/// captured-library directory a link per name the loader override would
-/// otherwise orphan. Runs after the capture proper, so an existing link
-/// under a name means the host's copy was taken and the name yields to it.
-/// Bound to one architecture's run context, alive for one pass.
+/// Carries out the alias-preservation pass for one architecture, scanning the
+/// rootfs library directories against the rootfs's loader cache and emitting into
+/// the captured-library directory a link for each name the loader override
+/// otherwise drops. Runs after the capture proper, so an existing link under a
+/// name means the capture took the host's copy and the name yields to it. Bound
+/// to one architecture's run context, alive for one pass.
 pub(crate) struct AliasPreserver<'e> {
-  /// The read-only per-architecture context: the rootfs scanned, the
-  /// architecture whose search directories and cache flags apply, and the
-  /// captured-library directory the links go into.
+  /// The per-architecture context the pass draws on, which records the rootfs,
+  /// the architecture whose search directories and cache flags apply, and the
+  /// captured-library directory that receives the links.
   env: ArchEnv<'e>,
-  /// What the rootfs's loader cache serves — the ground truth a candidate
-  /// name is judged against. Read once when the pass starts; an absent or
-  /// invalid cache reads as empty, which errs toward preserving (see
-  /// `ldcache`).
+  /// What the rootfs's loader cache serves, the ground truth that judges a
+  /// candidate name. Read once when the pass starts. An absent or invalid cache
+  /// reads as empty, which errs toward preserving (see `ldcache`).
   cache: LdCache,
 }
 
 impl<'e> AliasPreserver<'e> {
-  /// Pairs the pass with its architecture context and reads the rootfs's
-  /// loader cache. The cache path is resolved within the rootfs's own
-  /// symlinks, exactly as the sandboxed loader will resolve it. No output is
-  /// written until `run`; the captured-library directory already exists,
-  /// created when the capture pass began.
+  /// Pairs the pass with its architecture context and reads the rootfs's loader
+  /// cache. It resolves the cache path within the rootfs's own symlinks, the same
+  /// way the sandboxed loader will resolve it. No output goes out until `run`.
+  /// The captured-library directory already exists, created when the capture
+  /// pass began.
   pub(crate) fn new(env: ArchEnv<'e>) -> Self {
     let resolved = env
       .rootfs_tree()
@@ -73,12 +70,12 @@ impl<'e> AliasPreserver<'e> {
     }
   }
 
-  /// Scans every rootfs library search directory in the architecture's
-  /// priority order and emits one link per orphaned name. Returns the names
-  /// preserved, in emission order. Directories the rootfs lacks are skipped
-  /// as normal; the usr-merge duplicates (lib/… mirroring usr/lib/…)
-  /// collapse on their own, since the second occurrence of a name finds the
-  /// first's link already in place.
+  /// Scans every rootfs library search directory in the architecture's priority
+  /// order and emits one link per orphaned name. Returns the names preserved, in
+  /// emission order. The pass skips directories the rootfs lacks as normal, and
+  /// the usr-merge duplicates (lib/… mirroring usr/lib/…) collapse on their own,
+  /// since the second occurrence of a name finds the first's link already in
+  /// place.
   pub(crate) fn run(&self) -> Result<Vec<String>> {
     let mut preserved = Vec::new();
     for dir_search in self.env.arch.search_dirs {
@@ -87,17 +84,17 @@ impl<'e> AliasPreserver<'e> {
     Ok(preserved)
   }
 
-  /// Scans one search directory and emits the orphaned names it holds. Only
-  /// versioned symlink names are candidates: an unversioned `libfoo.so` dev
-  /// link is a build-time name no dynamic section references, and a regular
-  /// file's own filename is not a name any dynamic section records — a
-  /// NEEDED entry carries a soname, and sonames past and present materialize
-  /// in a search directory as symlinks. Entries are taken in name order so a
-  /// run is deterministic regardless of readdir order.
+  /// Scans one search directory and emits the orphaned names it holds. Versioned
+  /// symlink names supply the candidates. An unversioned `libfoo.so` dev link
+  /// carries a build-time name that no ELF section references, and a regular
+  /// file's own filename carries no name that any ELF section records, since a
+  /// NEEDED entry carries a soname and sonames past and present materialize in a
+  /// search directory as symlinks. The pass takes entries in name order so a run
+  /// stays deterministic regardless of readdir order.
   fn preserve_dir(&self, dir_search: &str, preserved: &mut Vec<String>) -> Result<()> {
     let path_dir = self.env.env.path_dir_rootfs.join(dir_search);
     let Ok(entries) = fs::read_dir(&path_dir) else {
-      // A rootfs without this search directory is normal, not an error.
+      // The pass treats a rootfs without this search directory as normal.
       return Ok(());
     };
     let mut names: Vec<String> = entries
@@ -115,17 +112,18 @@ impl<'e> AliasPreserver<'e> {
     Ok(())
   }
 
-  /// Judges one candidate name and emits its link when it is genuinely
-  /// orphaned. The tests, in order: a name the rootfs's cache serves for
-  /// this architecture resolves under either loader; the program loader's
-  /// own names belong to the matched-pair override, not the library tree; a
-  /// name that resolves to nothing, or to a file of another architecture,
-  /// names nothing this architecture's loader would load; and a name already
-  /// present in the captured-library directory belongs to the host copy
-  /// emitted for it. What survives is a name only the rootfs loader's
-  /// compiled-in directories could resolve — the link emitted points at the
-  /// name's own rootfs path, so the sandbox resolves it to the same file the
-  /// rootfs loader would have found. Returns whether a link was emitted.
+  /// Judges one candidate name and emits its link when the name needs re-homing.
+  /// The tests run in order. A name the rootfs's cache serves for this
+  /// architecture resolves under either loader. The program loader's own names
+  /// belong to the matched-pair override rather than the library tree. A name
+  /// that resolves to nothing names nothing this architecture's loader would
+  /// load, and neither does a name that resolves to a file of another
+  /// architecture. A name already present in the
+  /// captured-library directory belongs to the host copy emitted for it. What
+  /// survives names a library that nothing but the rootfs loader's compiled-in
+  /// directories could resolve, since the link emitted points at the name's own
+  /// rootfs path and the sandbox then resolves it to the same file the rootfs
+  /// loader would have found. Returns whether it emitted a link.
   fn preserve_name(&self, dir_search: &str, name: &str) -> Result<bool> {
     if self.cache.serves(name, self.env.arch.ld_cache_flags) {
       return Ok(false);
@@ -160,8 +158,8 @@ mod tests {
   use crate::env::Env;
   use crate::ldcache::tests::cache_bytes;
 
-  /// A real host library to stand in for rootfs files — present on any
-  /// reasonable test host, ELF-marked for x86_64.
+  /// A real host library to stand in for rootfs files, present on any reasonable
+  /// test host, ELF-marked for x86_64.
   fn path_host_libz() -> Option<&'static Path> {
     [
       "/lib/x86_64-linux-gnu/libz.so.1",
@@ -173,12 +171,12 @@ mod tests {
     .find(|p| p.exists())
   }
 
-  /// Builds a rootfs holding both real orphan shapes beside the names the
-  /// cache serves: a real library file with its soname link (cached), an
-  /// alias link the cache refuses (the libsndio.so.7.0 shape), an
-  /// alternatives-style link into a non-searched subdirectory whose name the
-  /// cache missed (the liblapack.so.3 shape), a dev link, and a dangling
-  /// link. The written cache file serves exactly the soname.
+  /// Builds a rootfs holding real examples of both orphan shapes beside the
+  /// names the cache serves. It includes a real library file with its soname link
+  /// (cached), an alias link the cache refuses (the libsndio.so.7.0 shape), an
+  /// alternatives-style link within a non-searched subdirectory whose name the
+  /// cache missed (the liblapack.so.3 shape), a dev link, and a dangling link.
+  /// The written cache file serves the soname alone.
   fn fixture() -> Option<(tempfile::TempDir, tempfile::TempDir, &'static crate::arch::Arch)> {
     let libz = path_host_libz()?;
     let arch = crate::arch::Arch::by_tuple("x86_64-linux-gnu")?;
@@ -191,17 +189,18 @@ mod tests {
     symlink("libz.so.1.2.99", dir_lib.join("libz.so.1")).unwrap();
     // Alias link: a name ldconfig refuses to index.
     symlink("libz.so.1.2.99", dir_lib.join("libz.so.1.0")).unwrap();
-    // Alternatives-style link: real file in a non-searched subdirectory,
-    // link created after the cache was built, so the cache lacks the name.
+    // Alternatives-style link whose real file sits in a non-searched
+    // subdirectory and whose link appears after the cache build, so the cache
+    // lacks the name.
     let dir_alt = dir_lib.join("lapack");
     fs::create_dir_all(&dir_alt).unwrap();
     fs::copy(libz, dir_alt.join("libalt.so.3")).unwrap();
     symlink("lapack/libalt.so.3", dir_lib.join("libalt.so.3")).unwrap();
-    // Dev link: unversioned name, never referenced by a dynamic section.
+    // Dev link: unversioned name, never referenced by an ELF section.
     symlink("libz.so.1.2.99", dir_lib.join("libz.so")).unwrap();
     // Dangling link: resolves to nothing, names nothing loadable.
     symlink("libgone.so.9.9", dir_lib.join("libgone.so.9")).unwrap();
-    // The rootfs cache serves exactly the soname link's name.
+    // The rootfs cache serves the soname link's name and nothing else.
     fs::create_dir_all(rootfs.path().join("etc")).unwrap();
     fs::write(rootfs.path().join("etc/ld.so.cache"), cache_bytes(&[(arch.ld_cache_flags, "libz.so.1")])).unwrap();
     Some((rootfs, out, arch))
@@ -216,8 +215,8 @@ mod tests {
 
     let preserved = AliasPreserver::new(env_arch).run().unwrap();
 
-    // Both orphan shapes are preserved; the cached soname link and the dev
-    // link are not.
+    // The pass preserves both orphan shapes and leaves the cached soname link
+    // and the dev link alone.
     assert_eq!(preserved, vec!["libalt.so.3".to_string(), "libz.so.1.0".to_string()]);
     let target = fs::read_link(env_arch.path_dir_out_lib().join("libz.so.1.0")).unwrap();
     assert_eq!(target, PathBuf::from("/usr/lib/x86_64-linux-gnu/libz.so.1.0"));
@@ -246,8 +245,9 @@ mod tests {
 
   #[test]
   fn rootfs_without_cache_preserves_disk_names() {
-    // No cache at all: nothing is served, so every resolvable versioned name
-    // on disk is preserved — the loader itself would have no cache either.
+    // With no cache at all, nothing gets served, so the pass preserves every
+    // resolvable versioned name on disk, and the loader itself would have no
+    // cache either.
     let Some((rootfs, out, arch)) = fixture() else { return };
     fs::remove_file(rootfs.path().join("etc/ld.so.cache")).unwrap();
     let env = Env::from_paths(rootfs.path(), rootfs.path(), "/run/host", out.path()).unwrap();

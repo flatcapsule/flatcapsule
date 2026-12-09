@@ -1,13 +1,13 @@
 //! Decides, for one architecture, which GPU libraries to take from the host and
-//! which to leave to the bundled rootfs. (The host's GPU userspace can't be
-//! bundled — it's paired to the running kernel and card — and the choice must be
-//! made per architecture, since 64- and 32-bit programs need different files.)
-//! Starting from the GPU entry points, it discovers the reachable host
-//! libraries, compares each against its bundled counterpart, and — if the host C
-//! library wins — names its program loader alongside it as a matched pair. The
-//! result is one architecture's finished description. How libraries are compared
-//! and bound later lives elsewhere; this is only the sequencing from one
-//! architecture's seed list to its answer.
+//! which to leave to the bundled rootfs. The bundle cannot carry the host's GPU
+//! userspace, since that userspace pairs with the running kernel and card. The
+//! choice also happens per architecture, since 64- and 32-bit programs need
+//! different files. Starting from the GPU entry points, it discovers the
+//! reachable host libraries and compares each against its bundled counterpart.
+//! If the host C library wins, it names that library's program loader alongside
+//! it as a matched pair. The call returns one architecture's finished
+//! description. Library comparison and binding belong elsewhere. This code
+//! handles the sequencing from one architecture's seed list to its answer.
 
 use anyhow::{Context, Result};
 
@@ -18,42 +18,45 @@ use crate::outcome::{GpuOutcome, LdLinuxPair};
 use crate::seeds::Seed;
 use crate::walk;
 
-/// One architecture's GPU capture, bundled so it can be run as a unit. Holds the
-/// run context already narrowed to one architecture, plus the GPU entry-point
-/// names the discovery starts from — from that pair the whole answer for this
-/// architecture follows. The resolver builds one per architecture and runs each.
+/// One architecture's GPU capture, bundled so it runs as a unit. Holds the run
+/// context already narrowed to one architecture, plus the GPU entry-point
+/// names the discovery starts from. From that pair the whole answer for this
+/// architecture follows. The resolver builds one per architecture and runs
+/// each.
 pub struct Pipeline<'e> {
-  /// The run context narrowed to this architecture — its rootfs and host roots,
-  /// the host-bind prefix, the output location, and the architecture metadata.
-  /// A borrowing view, not an owner: one context underlies every architecture,
-  /// viewed one at a time.
+  /// The run context narrowed to this architecture, including its rootfs and
+  /// host roots, the host-bind prefix, the output location, and the architecture
+  /// metadata. This field borrows a view rather than owning the context. One
+  /// context underlies every architecture, viewed one at a time.
   env: ArchEnv<'e>,
-  /// The GPU entry-point names the discovery starts from — the vendor-neutral
-  /// graphics and Vulkan surface plus the vendor libraries loaded by name rather
-  /// than declared as dependencies, which a link-following discovery would miss.
-  /// Borrowed from the caller, who builds the list once and reuses it across
-  /// architectures.
+  /// The GPU entry-point names the discovery starts from: the vendor-neutral
+  /// graphics and Vulkan surface plus the vendor libraries loaded by name,
+  /// rather than declared as dependencies. A link-following discovery would miss
+  /// those. This field borrows the list. The caller builds it once and reuses it
+  /// across architectures.
   seeds: &'e [Seed],
 }
 
 impl<'e> Pipeline<'e> {
   /// Pairs an architecture-narrowed context with the seeds to discover from.
-  /// Only gathers inputs; no host or rootfs is touched until `run`.
+  /// This constructor gathers inputs and touches neither host nor rootfs until
+  /// `run`.
   pub fn new(env: ArchEnv<'e>, seeds: &'e [Seed]) -> Self {
     Self { env, seeds }
   }
 
-  /// Produces this architecture's finished description. Discovers the reachable
-  /// host libraries from the entry points, compares each against its bundled
-  /// counterpart and takes it from the host or leaves it to the rootfs, and
-  /// notes which were taken. Matched-pair rule for the C library: when the host
-  /// C library is taken, the bundled loader can't be trusted to start the
-  /// program, so the host loader is located and the rootfs path it stands in
-  /// front of is resolved to a real file — both recorded so the consumer can
-  /// override the loader. When the C library is not taken, neither is recorded.
-  /// Returns the per-architecture description plus the list of taken libraries.
-  /// Any walk, classify, or loader-resolution failure is reported with the
-  /// architecture named.
+  /// Produces this architecture's finished description. It discovers the
+  /// reachable host libraries from the entry points and compares each against
+  /// its bundled counterpart. Each library comes from the host or stays with the
+  /// rootfs. The result notes which ones the run took. Matched-pair rule for the
+  /// C library applies when the run takes the host C library. The bundled loader
+  /// can't start the program reliably, so the code locates the host loader. It
+  /// then resolves the rootfs path that loader stands in front of to a real
+  /// file. Both go on record so the consumer can override the loader. When the
+  /// run leaves the C library to the rootfs, neither goes on record. Returns the
+  /// per-architecture description plus the list of taken libraries. Any walk,
+  /// classify, or loader-resolution failure surfaces with the architecture
+  /// named.
   pub fn run(self) -> Result<GpuOutcome> {
     let closure = walk::walker::Walker::new(self.env, self.seeds)
       .run()
@@ -86,12 +89,13 @@ impl<'e> Pipeline<'e> {
     })
   }
 
-  /// Resolves the matched loader pair, only when the host C library was taken:
-  /// the bundled loader can't be trusted to start the program, so the host's own
-  /// loader and the rootfs path it stands in front of are both resolved to real
-  /// files and returned as one pair the consumer overrides the loader by. If
-  /// either side can't be resolved it's an error with the architecture named,
-  /// since an incomplete pair would crash every program before its entry point.
+  /// Resolves the matched loader pair, when the host C library came from the
+  /// host. The bundled loader can't start the program reliably. This method
+  /// resolves the host's own loader and the rootfs path that loader stands in
+  /// front of to real files. Both return as one pair the consumer overrides the
+  /// loader by. If either side fails to resolve, the error names the
+  /// architecture. An incomplete pair would crash every program before its
+  /// entry point.
   fn ld_linux_pair(&self) -> Result<LdLinuxPair> {
     let host_real = self
       .env

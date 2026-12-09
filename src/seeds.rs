@@ -1,20 +1,22 @@
 //! The seed libraries each architecture's dependency walk starts from.
 //!
-//! A walk can only follow references something already records, but the
-//! libraries that matter most for GPU and audio are loaded at runtime by name —
-//! a Vulkan driver, an ALSA bridge, a PipeWire plugin — and appear in no static
-//! dependency record. This module lists those starting points, grouped by stack
-//! (GPU and audio kept apart so asking for one doesn't drag in the other). The
-//! lists are vendor-neutral where the host's vendor library is pulled in
-//! transitively, and explicit wherever the host loads a library by bare name.
-//! A seed may also be a glob over the host's file names; the walk expands it.
+//! A walk follows references recorded in a dependency graph, yet the libraries
+//! that matter most for GPU and audio reach the process at runtime by name
+//! (a Vulkan driver, an ALSA bridge, a PipeWire plugin), and no static
+//! dependency record mentions them. This module lists those starting points,
+//! grouped by stack, with GPU and audio kept apart so a request for one stack
+//! leaves the other alone. The lists stay vendor-neutral where the host's
+//! vendor library comes in transitively, and explicit wherever the host loads
+//! a library by bare name. A seed may also take the form of a glob over the
+//! host's file names, which the walk expands.
 
-/// One starting point for a stack's walk: an exact soname or a glob over the
-/// names a host may carry.
+/// One starting point for a stack's walk, either an exact soname or a glob
+/// over the names a host may carry.
 ///
-/// The variant makes the difference explicit. A glob is parsed by the walk and
-/// expanded against this architecture's host search locations; an exact name is
-/// queued as written. No consumer infers a pattern from the text.
+/// The variant makes the difference explicit. The walk parses a glob and
+/// expands it against this architecture's host search locations, while it
+/// queues an exact name as written. No consumer infers a pattern from the
+/// text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Seed {
   /// A library with one stable soname.
@@ -24,11 +26,12 @@ pub enum Seed {
 }
 
 /// The vendor-neutral GPU entry points an application links against by
-/// convention: the public OpenGL, EGL, Vulkan-loader, video-acceleration, and
-/// DRM library names. Starting the walk here lets the dependency closure pull in
-/// whatever concrete vendor implementation the host has, so the same list works
-/// on a Mesa host and an NVIDIA host. Vendor-specific pieces a generic library
-/// can't reach by reference are seeded separately.
+/// convention, meaning the public OpenGL, EGL, Vulkan-loader,
+/// video-acceleration, and DRM library names. Starting the walk here lets the
+/// dependency closure pull in whatever concrete vendor library the host
+/// carries, so the same list works on a Mesa host and an NVIDIA host.
+/// Vendor-specific pieces a generic library can't reach by reference get a
+/// separate seed.
 pub const GPU_VENDOR_NEUTRAL: &[&str] = &[
   // GLVND vendor-neutral entry points
   "libEGL.so.1",
@@ -43,9 +46,9 @@ pub const GPU_VENDOR_NEUTRAL: &[&str] = &[
   "libEGL_mesa.so.0",
   "libGLX_mesa.so.0",
   "libgbm.so.1",
-  // Vulkan ICDs are loaded by the loader via dlopen at runtime, not listed
-  // in any DT_NEEDED, so the closure won't reach them — the common Mesa ICDs
-  // are seeded explicitly below.
+  // The loader dlopens Vulkan ICDs at runtime and no DT_NEEDED entry names
+  // them, so the closure won't reach them. The common Mesa ICDs appear
+  // explicitly below.
   "libvulkan.so.1",
   // VDPAU + VA-API for video accel
   "libvdpau.so.1",
@@ -70,12 +73,13 @@ pub const GPU_VENDOR_NEUTRAL: &[&str] = &[
   "libdrm_tegra.so.0",
 ];
 
-/// Mesa's Vulkan drivers, which are never linked directly: the Vulkan loader
-/// picks one and loads it by bare name when an application creates an instance,
-/// guided by an ICD manifest read at runtime. Because that happens dynamically,
-/// none of these appears in a dependency record the walk could follow, so each
-/// is named explicitly — otherwise the closure would capture the loader and
-/// leave the driver that does the real rendering behind.
+/// Mesa's Vulkan drivers, which never link directly. The Vulkan loader picks
+/// one and loads it by bare name when an application creates an instance,
+/// guided by an ICD manifest read at runtime. Because that load happens at
+/// runtime, none of these appears in a dependency record the walk could
+/// follow, so each one needs an explicit name. Without that name the closure
+/// would capture the loader and leave the driver that does the real rendering
+/// behind.
 pub const VULKAN_ICDS_MESA: &[&str] = &[
   "libvulkan_intel.so",
   "libvulkan_radeon.so",
@@ -87,23 +91,24 @@ pub const VULKAN_ICDS_MESA: &[&str] = &[
   "libvulkan_nouveau.so",
 ];
 
-/// The GBM backends, which libgbm dlopens by constructed path — never through
-/// a dependency record — so the walk can't reach them by reference and each
-/// is named outright. `dri_gbm.so` serves every Mesa-driven GPU;
-/// `nvidia-drm_gbm.so` is the proprietary NVIDIA driver's.
+/// The GBM backends, which libgbm dlopens by a constructed path and never
+/// through a dependency record, so the walk can't reach them by reference and
+/// each one needs an explicit name. `dri_gbm.so` serves every Mesa-driven GPU,
+/// and `nvidia-drm_gbm.so` belongs to the proprietary NVIDIA driver.
 pub const GBM_BACKENDS: &[&str] = &["dri_gbm.so", "nvidia-drm_gbm.so"];
 
 /// The NVIDIA families a host loads by bare name whose members vary by release.
-/// Each entry is a glob parsed by the walk; the exact list below holds the names
+/// The walk parses each entry as a glob, and the list below holds the names
 /// outside the family.
 pub const GPU_NVIDIA_GLOBS: &[&str] = &["*libnvidia*"];
 
 /// NVIDIA's application-facing libraries, for a host running the proprietary
-/// driver: its own OpenGL and Vulkan, the compute and video stacks (CUDA,
-/// OpenCL, encode/decode, optical flow), and the EGL glue for GBM, Wayland, and
-/// X. Many are loaded by name or exist only on an NVIDIA system, so they can't
-/// be reached from the generic entry points. On a non-NVIDIA host they resolve
-/// to nothing and are skipped, so the same list stays correct everywhere.
+/// driver. These cover its own OpenGL and Vulkan, the compute and video stacks
+/// (CUDA, OpenCL, encode/decode, optical flow), and the EGL glue for GBM,
+/// Wayland, and X. The host loads some by name, and others exist on an NVIDIA
+/// system alone, so the generic entry points can't reach them. On a non-NVIDIA
+/// host they resolve to nothing and the walk skips them, so the same list stays
+/// correct everywhere.
 pub const GPU_NVIDIA_PUBLIC: &[&str] = &[
   "libEGL_nvidia.so.0",
   "libGLESv1_CM_nvidia.so.1",
@@ -132,12 +137,13 @@ pub const GPU_NVIDIA_PUBLIC: &[&str] = &[
   "libvdpau_nvidia.so.1",
 ];
 
-/// The audio client libraries an application links against — the PulseAudio,
-/// ALSA, PipeWire, and JACK APIs — through which it reaches whatever sound
-/// server the host session runs. Their host copy must be present so the client
-/// uses the live server rather than a bundled stack talking to a socket that may
-/// not exist. The plugins and bridges these clients load themselves are seeded
-/// separately, since no reference to them survives for the walk.
+/// The audio client libraries an application links against, covering the
+/// PulseAudio, ALSA, PipeWire, and JACK APIs, through which it reaches
+/// whatever sound server the host session runs. Their host copy must stay
+/// present so the client uses the live server and not a bundled stack talking
+/// to a socket that may not exist. The plugins and bridges these clients load
+/// themselves need a separate seed, since no reference to them survives for
+/// the walk.
 pub const AUDIO_CLIENT_LIBS: &[&str] = &[
   "libpulse.so.0",
   "libpulse-simple.so.0",
@@ -147,18 +153,19 @@ pub const AUDIO_CLIENT_LIBS: &[&str] = &[
   "libjack.so.0",
 ];
 
-/// PipeWire's own SPA support plugins — the system, CPU, logging, loop, and
-/// D-Bus helpers it loads by name as soon as the client library starts. They're
-/// internal scaffolding no application names, so they leave no reference for the
-/// walk; capturing only the client library would yield a PipeWire that fails to
-/// start. Seeding them keeps the captured PipeWire able to come up.
+/// PipeWire's own SPA support plugins, meaning the system, CPU, logging, loop,
+/// and D-Bus helpers it loads by name as soon as the client library starts.
+/// These form internal scaffolding no application names, so they leave no
+/// reference for the walk. Capturing the client library alone would yield a
+/// PipeWire that fails to start. Seeding them keeps the captured PipeWire able
+/// to come up.
 pub const SPA_SUPPORT_PLUGINS: &[&str] = &["libspa-support.so", "libspa-dbus.so", "libspa-journal.so"];
 
 /// The ALSA plugins that forward playback and control calls to PipeWire or
-/// PulseAudio, for software that speaks only ALSA on a host where a sound server
-/// owns the hardware. ALSA loads these by name from configuration when a stream
-/// opens, so they're invisible to a reference-following walk and must be named
-/// outright, or the captured ALSA would route nowhere.
+/// PulseAudio, for software that speaks nothing but ALSA on a host where a
+/// sound server owns the hardware. ALSA loads these by name from configuration
+/// when a stream opens, so a reference-following walk can't see them, and each
+/// needs an explicit name. Otherwise the captured ALSA would route nowhere.
 pub const ALSA_BRIDGE_PLUGINS: &[&str] = &[
   "libasound_module_pcm_pipewire.so",
   "libasound_module_ctl_pipewire.so",
@@ -168,12 +175,13 @@ pub const ALSA_BRIDGE_PLUGINS: &[&str] = &[
 ];
 
 /// The full list of library identities a finished audio capsule depends on,
-/// read only by the read-only audio diagnostic to report each as present or
-/// missing on a host. Unlike the seed lists above, it is not a walk starting
-/// point: it includes the client entry points and plugins plus the internal
-/// helpers and transitive libraries the closure pulls in behind them. Entries
-/// are name prefixes, not exact filenames, so a moving version suffix still
-/// matches without updating this list.
+/// which the audio diagnostic reads, never writing, to report each as present
+/// or missing on a host. This list serves the diagnostic alone and starts no
+/// walk.
+/// It includes the client entry points and plugins, along with the internal
+/// helpers and transitive libraries the closure pulls in behind them. Each
+/// entry names a prefix rather than an exact filename, so a moving version
+/// suffix still matches without updating this list.
 pub const AUDIO_BOM: &[&str] = &[
   // ───── Tier 1: client API surface ─────
   "libpulse.so",
@@ -202,26 +210,27 @@ pub const AUDIO_BOM: &[&str] = &[
   "libcap.so",
 ];
 
-/// One userspace stack a capture can ask for, named by purpose rather than by
-/// the library names it implies. Keeping GPU and audio as distinct kinds lets a
-/// run pull only the libraries it needs, while a combined request is just the
-/// pair of them.
+/// One userspace stack that a capture requests, named by purpose and not by
+/// the library names it implies. Keeping GPU and audio as distinct kinds lets
+/// a run pull the libraries it needs. A combined request means the pair of
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
   /// The GPU stack: rendering, compute, video, and DRM libraries, whether the
   /// host runs Mesa or NVIDIA.
   Gpu,
-  /// The audio stack: the sound-server client libraries plus the ALSA bridges
-  /// and PipeWire support plugins they load themselves.
+  /// The audio stack, meaning the sound-server client libraries plus the ALSA
+  /// bridges and PipeWire support plugins they load themselves.
   Audio,
 }
 
 impl Kind {
-  /// The seed starting points for this stack — the exact names and globs its
-  /// walk begins from. GPU gathers the vendor-neutral surface plus the Mesa and
-  /// NVIDIA pieces the walk can't reach by reference; audio gathers the client
-  /// libraries plus their bridges and support plugins. The single place a stack
-  /// is translated into where its walk starts.
+  /// The seed starting points for this stack, meaning the exact names and
+  /// globs its walk begins from. GPU gathers the vendor-neutral surface plus
+  /// the Mesa and NVIDIA pieces the walk can't reach by reference. Audio
+  /// gathers the client libraries plus their bridges and support plugins. This
+  /// method holds the single place that turns a stack into where its walk
+  /// starts.
   pub fn seeds(self) -> Vec<Seed> {
     let mut out: Vec<Seed> = Vec::new();
     match self {
@@ -241,9 +250,9 @@ impl Kind {
     out
   }
 
-  /// Merges several stacks' seed lists into one, each seed named at most once,
-  /// keeping first-seen order. Lets a multi-stack run cover every closure with
-  /// one walk instead of repeating work where the stacks overlap.
+  /// Merges two or more stacks' seed lists into one, each seed named at most
+  /// once, keeping first-seen order. Lets a multi-stack run cover every closure
+  /// with one walk and skip repeated work where the stacks overlap.
   pub fn union(kinds: &[Kind]) -> Vec<Seed> {
     use std::collections::HashSet;
     let mut seen: HashSet<Seed> = HashSet::new();
@@ -269,23 +278,24 @@ impl Kind {
   }
 }
 
-/// The stacks one run captures: an ordered, deduplicated, never-empty set. A
-/// request arrives as a loose, possibly-repeated list; this is that request
-/// reduced to a value the rest of the run can trust — empty means everything, by
-/// construction, so nothing downstream has to check whether any stack was
-/// selected. The fixed GPU-before-audio order fixes both the merged seed order
-/// and the spelling of the combined label.
+/// The stacks a run captures, as an ordered, deduplicated, never-empty set.
+/// Requests arrive as a loose, possibly-repeated list, and this value holds
+/// each one reduced to a form the rest of the run can trust. When a request
+/// names no stack, the value means every stack by construction, so nothing
+/// downstream has to check whether any stack appeared. The fixed
+/// GPU-before-audio order fixes both the merged seed order and the spelling of
+/// the combined label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindSet(Vec<Kind>);
 
 impl KindSet {
-  /// Every stack — what an unspecified request, or an explicit `all`, means.
+  /// Every stack, which an unspecified request or an explicit `all` means.
   pub fn all() -> KindSet {
     KindSet(vec![Kind::Gpu, Kind::Audio])
   }
 
-  /// Reduces a loose list to the definite set: each stack at most once, in the
-  /// fixed order, with an empty list meaning every stack — so an empty set is
+  /// Reduces a loose list to the definite set, with each stack at most once and
+  /// in the fixed order. An empty list means every stack, so an empty set stays
   /// unrepresentable rather than merely forbidden.
   pub fn of(kinds: &[Kind]) -> KindSet {
     if kinds.is_empty() {
@@ -300,8 +310,8 @@ impl KindSet {
     KindSet(out)
   }
 
-  /// Whether this stack was asked for — checked before running a stack's own
-  /// finishing step.
+  /// Whether the request asked for this stack, checked before running a
+  /// stack's own finishing step.
   pub fn wants(&self, kind: Kind) -> bool {
     self.0.contains(&kind)
   }
@@ -329,10 +339,7 @@ mod tests {
     let seeds = Kind::Audio.seeds();
     assert!(seeds.contains(&Seed::Exact("libpulse.so.0")), "audio_all missing libpulse.so.0");
     assert!(seeds.contains(&Seed::Exact("libasound.so.2")), "audio_all missing libasound.so.2");
-    assert!(
-      seeds.contains(&Seed::Exact("libpipewire-0.3.so.0")),
-      "audio_all missing libpipewire-0.3.so.0"
-    );
+    assert!(seeds.contains(&Seed::Exact("libpipewire-0.3.so.0")), "audio_all missing libpipewire-0.3.so.0");
   }
 
   #[test]
@@ -360,23 +367,14 @@ mod tests {
   #[test]
   fn gpu_seeds_contain_gbm_backends() {
     let seeds = Kind::Gpu.seeds();
-    assert!(
-      seeds.contains(&Seed::Exact("dri_gbm.so")),
-      "gpu seeds missing dri_gbm.so — EGL-on-GBM fails without it"
-    );
-    assert!(
-      seeds.contains(&Seed::Exact("nvidia-drm_gbm.so")),
-      "gpu seeds missing the NVIDIA GBM backend"
-    );
+    assert!(seeds.contains(&Seed::Exact("dri_gbm.so")), "gpu seeds missing dri_gbm.so — EGL-on-GBM fails without it");
+    assert!(seeds.contains(&Seed::Exact("nvidia-drm_gbm.so")), "gpu seeds missing the NVIDIA GBM backend");
   }
 
   #[test]
   fn gpu_seeds_include_the_nvidia_family_glob() {
     let seeds = Kind::Gpu.seeds();
-    assert!(
-      seeds.contains(&Seed::Glob("*libnvidia*")),
-      "gpu seeds missing the libnvidia family glob"
-    );
+    assert!(seeds.contains(&Seed::Glob("*libnvidia*")), "gpu seeds missing the libnvidia family glob");
   }
 
   #[test]
@@ -406,7 +404,7 @@ mod tests {
 
   #[test]
   fn kindset_empty_means_everything() {
-    // Emptiness is unrepresentable: naming nothing is every stack.
+    // Emptiness stays unrepresentable, since naming nothing means every stack.
     assert_eq!(KindSet::of(&[]), KindSet::all());
     assert!(KindSet::of(&[]).wants(Kind::Gpu));
     assert!(KindSet::of(&[]).wants(Kind::Audio));
@@ -414,9 +412,9 @@ mod tests {
 
   #[test]
   fn kindset_order_and_dedup_are_fixed() {
-    // The GPU-before-audio order holds no matter how the request was
-    // spelled, and a repeated choice collapses — both the seed list
-    // and the label depend on it.
+    // The GPU-before-audio order holds no matter how a request spells it,
+    // and a repeated choice collapses. Both the seed list and the label
+    // depend on it.
     assert_eq!(KindSet::of(&[Kind::Audio, Kind::Gpu]), KindSet::all());
     assert_eq!(KindSet::of(&[Kind::Gpu, Kind::Gpu]), KindSet::of(&[Kind::Gpu]));
     assert_eq!(KindSet::of(&[Kind::Audio, Kind::Gpu]).seeds(), Kind::union(&[Kind::Gpu, Kind::Audio]));

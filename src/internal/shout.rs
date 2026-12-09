@@ -1,16 +1,16 @@
-//! Shout — the workspace's line-oriented "Shell Output" format: every scalar in
-//! a result tree on its own line, named by its full dotted path and set equal to
-//! its value, so downstream shell tooling needs only `cut`/`grep`/`while read`
-//! and never a structural parser. The encoder knows nothing of any one tool's
-//! domain — it is handed an already-serialised `serde_json::Value` and flattens
-//! it — so both flatroot and flatcapsule render their `--format plain` output
-//! through this one path, the flat projection of the very same data their
-//! `--format json` emits. The full contract is SHOUT.md at the workspace root.
+//! Shout, the workspace's line-oriented "Shell Output" format. Every scalar in a
+//! result tree takes its own line, named by its full dotted path and set equal to
+//! its value. Downstream shell tooling needs `cut`/`grep`/`while read` and no
+//! structural parser. The encoder knows nothing of any one tool's domain. A caller
+//! hands it an already-serialised `serde_json::Value`, and it flattens that value,
+//! so both flatroot and flatcapsule render their `--format plain` output through
+//! this one path, the flat projection of the same data their `--format json`
+//! emits. The full contract lives in SHOUT.md at the workspace root.
 //!
-//! VERBATIM SHARED FILE — keep byte-identical with the sibling copy. Both live at
+//! VERBATIM SHARED FILE, keep byte-identical with the sibling copy. Both live at
 //!   flatroot/flatroot/src/internal/shout.rs
 //!   flatcapsule/flatcapsule/src/internal/shout.rs
-//! A change to one must be mirrored to the other (the same cross-project sync
+//! A change to one must reach the other copy (the same cross-project sync
 //! invariant as flatcapsule `manifest.rs` <-> flatimage `db/capsule.hpp`).
 
 use std::io::Write;
@@ -18,27 +18,29 @@ use std::io::Write;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
-/// A finished Shout document: a serialised value tree together with the command
-/// path its lines hang under. Built from a `serde_json::Value` so the same value
-/// that feeds the JSON form feeds this one, keeping the two renderings faithful
-/// mirrors by construction rather than by hand. Rendering validates and is
-/// all-or-nothing: a value the format cannot represent unambiguously is refused
-/// and nothing is written, never a half-formed document (SHOUT §9).
+/// A finished Shout document, holding a serialised value tree together with the
+/// command path its lines hang under. The document builds from a
+/// `serde_json::Value`, so the same value that feeds the JSON form feeds this one,
+/// keeping the two
+/// renderings faithful mirrors by construction instead of by hand. Rendering
+/// validates before writing and works all-or-nothing: the renderer refuses a
+/// value the format cannot represent unambiguously and writes nothing, never a
+/// half-formed document (SHOUT §9).
 pub struct Document<'v> {
   /// Command/sub-command tokens prepended to every line (SHOUT §6): the scope
-  /// `analyze.gpu` becomes the components `["analyze", "gpu"]`. Each is a key
-  /// like any other and is validated when the document is rendered.
+  /// `analyze.gpu` becomes the components `["analyze", "gpu"]`. Each token acts as
+  /// a key like any other, and the renderer validates it.
   scope: Vec<String>,
   /// The value tree to flatten. Borrowed, never owned: the caller already holds
-  /// it — it is the same value their JSON form serialises.
+  /// it, the same value their JSON form serialises.
   value: &'v Value,
 }
 
 impl<'v> Document<'v> {
-  /// Builds a document from a value and a dotted scope string. The scope is the
-  /// producer's full command path (SHOUT §6); it is split on the path separator
-  /// into its component tokens here, with an empty scope meaning no prefix.
-  /// Validation is deferred to rendering, so this itself cannot fail.
+  /// Builds a document from a value and a dotted scope string. The scope carries
+  /// the producer's full command path (SHOUT §6), and this constructor splits it
+  /// on the path separator into its component tokens, with an empty scope meaning
+  /// no prefix. Validation waits for rendering, so this itself cannot fail.
   pub fn from_value(value: &'v Value, scope: &str) -> Self {
     let scope = if scope.is_empty() {
       Vec::new()
@@ -48,10 +50,10 @@ impl<'v> Document<'v> {
     Self { scope, value }
   }
 
-  /// Renders the whole document to a string, or reports the first value that
-  /// could not be represented unambiguously. Materialises in memory, so the
-  /// result is always a complete, valid document or an error — never a partial
-  /// one.
+  /// Renders the whole document to a string, or reports the first value that the
+  /// format cannot represent unambiguously. The renderer materialises the result
+  /// in memory, so it always produces a complete, valid document or an error,
+  /// never a partial one.
   pub fn render(&self) -> Result<String> {
     let mut buf: Vec<u8> = Vec::new();
     self.emit(&mut buf)?;
@@ -59,9 +61,9 @@ impl<'v> Document<'v> {
   }
 
   /// Renders the document to an output stream. Because a broken document must
-  /// never reach a consumer half-written, the lines are built and validated in
-  /// full before a single byte is handed to `out`: on any validation failure
-  /// `out` is left untouched and the first error is returned (SHOUT §9).
+  /// never reach a consumer half-written, the renderer builds and validates every
+  /// line in full before handing a single byte to `out`. On any validation
+  /// failure, `out` stays untouched and the first error comes back (SHOUT §9).
   pub fn render_to<W: Write>(&self, out: &mut W) -> Result<()> {
     let mut buf: Vec<u8> = Vec::new();
     self.emit(&mut buf)?;
@@ -70,8 +72,8 @@ impl<'v> Document<'v> {
   }
 
   /// Validates the scope components and descends the value tree, accumulating
-  /// each line into `buf`. Kept separate from the public entry points so both
-  /// the string and the streaming form share one all-or-nothing build.
+  /// each line into `buf`. The method stays separate from the public entry points
+  /// so the string and the streaming form share one all-or-nothing build.
   fn emit(&self, buf: &mut Vec<u8>) -> Result<()> {
     let mut path: Vec<String> = Vec::with_capacity(self.scope.len() + 4);
     for component in &self.scope {
@@ -82,21 +84,21 @@ impl<'v> Document<'v> {
   }
 }
 
-/// Renders a value to a stream under a dotted scope in one call — the shorthand
-/// every reporting path uses, equivalent to
-/// `Document::from_value(value, scope).render_to(out)`. All-or-nothing, exactly
-/// as `Document::render_to`.
+/// Renders a value to a stream under a dotted scope in one call, the shorthand
+/// every reporting path uses, matching
+/// `Document::from_value(value, scope).render_to(out)`. All-or-nothing, matching
+/// `Document::render_to`.
 pub fn value_emit<W: Write>(out: &mut W, value: &Value, scope: &str) -> Result<()> {
   Document::from_value(value, scope).render_to(out)
 }
 
-/// Depth-first descent producing one line per scalar leaf. An object contributes
-/// each member under `<path>.<key>`, its keys emitted in lexicographic order so
-/// the output is stable whatever order the value was built in (SHOUT §8) and
-/// regardless of how `serde_json` happens to store the map. An array contributes
-/// each element under `<path>.<index>` in positional order, so a null element
-/// still consumes its index while emitting no line. A null leaf emits nothing; a
-/// string, number, or boolean emits its single line.
+/// Depth-first descent producing one line per scalar leaf. An object yields one
+/// line per member under `<path>.<key>`, with keys in lexicographic order, so the
+/// output stays stable whatever order the value took when built (SHOUT §8) and
+/// regardless of how `serde_json` stores the map. Array elements emit under
+/// `<path>.<index>` in positional order, so a null element still consumes its
+/// index while emitting no line. A null leaf emits nothing, while a string,
+/// number, or boolean emits its single line.
 fn value_walk(value: &Value, path: &mut Vec<String>, buf: &mut Vec<u8>) -> Result<()> {
   match value {
     Value::Object(map) => {
@@ -126,7 +128,7 @@ fn value_walk(value: &Value, path: &mut Vec<String>, buf: &mut Vec<u8>) -> Resul
 }
 
 /// Writes one `<path>=<value>` line after checking the value can occupy a single
-/// line. The path is already validated component by component as it was built.
+/// line. The caller validates the path component by component as it builds.
 fn leaf_emit(path: &[String], value: &str, buf: &mut Vec<u8>) -> Result<()> {
   leaf_validate(value)?;
   let joined = path.join(".");
@@ -134,12 +136,13 @@ fn leaf_emit(path: &[String], value: &str, buf: &mut Vec<u8>) -> Result<()> {
   Ok(())
 }
 
-/// Refuses a key (object member name or scope component) that would make a line
-/// ambiguous: empty, carrying the path or leaf separator, or a canonical
-/// non-negative integer a reader could not tell from an array index (SHOUT §9).
-/// A leading-zero form such as `01` is unambiguous and allowed. Keys are fixed
-/// structural labels by contract (SHOUT §5), so this only ever fires on a
-/// programming error, never on runtime data.
+/// Refuses a key (object member name or scope component) that makes a line
+/// ambiguous. The check rejects an empty key, along with one holding the path or
+/// leaf separator. It also rejects a canonical non-negative integer that passes
+/// for an array index (SHOUT §9). A leading-zero form such as `01` remains
+/// unambiguous and allowed. Keys carry fixed structural labels by contract
+/// (SHOUT §5), and a programming error alone reaches this check, never runtime
+/// data.
 fn key_validate(key: &str) -> Result<()> {
   if key.is_empty() {
     bail!("shout key cannot be empty");
@@ -158,9 +161,9 @@ fn key_validate(key: &str) -> Result<()> {
 }
 
 /// Refuses a leaf value that would not stay on one line. A line feed would split
-/// one value into several, and a stray carriage return would corrupt the
-/// one-value-one-line invariant for line-based consumers, so both are barred
-/// (SHOUT §4, §9). This is the only check that guards genuinely variable data.
+/// one value into separate lines. A stray carriage return would corrupt the
+/// one-value-one-line invariant for line-based consumers. The format bars both
+/// (SHOUT §4, §9). This check alone guards the variable data.
 fn leaf_validate(value: &str) -> Result<()> {
   if value.contains('\n') {
     bail!("shout leaf value contains a newline, reserved as the line separator");

@@ -1,10 +1,10 @@
-//! The display half of the graphics inspection: shaping what the card probe found
+//! The display half of the graphics inspection shapes what the card probe found
 //! into the records the `analyze gpu` report shows. The probe holds machine
-//! values; this holds everything shaped for display — identities as readable text,
-//! the userspace named in words, and the per-architecture library result folded
-//! in. The probe lives in the sibling device module; the availability result
-//! folded in here is the one piece shared with the audio side, so it lives in its
-//! own module.
+//! values while this module shapes everything for display. That covers
+//! identities as readable text, the userspace named in words and the
+//! per-architecture library result folded in. The probe lives in the sibling
+//! device module. The availability result folded in here provides the one piece
+//! shared with the audio side, so it lives in its own module.
 
 use std::path::Path;
 
@@ -16,22 +16,22 @@ use crate::tree::Tree;
 use super::availability::ArchAvailability;
 use super::dri::{DriCard, UserspaceDriver};
 
-/// One graphics card as `analyze gpu` presents it — the user-facing counterpart
-/// to the raw card probe. The probe holds machine values; this holds everything
-/// shaped for display: identities as readable text, the userspace named in words,
-/// and the per-architecture library result folded in. What the renderer turns into
-/// the plain-text or JSON the user sees.
+/// One graphics card as `analyze gpu` presents it, the user-facing counterpart
+/// to the raw card probe. The probe holds machine values while this record
+/// shapes everything for display. That covers identities as readable text, the
+/// userspace named in words and the per-architecture library result folded in.
+/// The renderer turns this record into the plain-text or JSON the user sees.
 #[derive(Serialize)]
 pub struct AnalyzeCard {
-  /// The per-architecture library results for this card, in the order the
-  /// requested architectures were given, so the report layout is predictable.
+  /// The per-architecture library results for this card, in the order the caller
+  /// requested the architectures. That keeps the report layout predictable.
   pub archs: Vec<EntryAnalyzeCard>,
   /// The card's model identity, as readable text.
   pub device_id: String,
-  /// The NVIDIA driver release, only for a proprietary-stack card whose release
-  /// could be read from the host. For every other card — and a proprietary card
-  /// whose release couldn't be read — there's nothing to show, and the field is
-  /// omitted rather than shown empty.
+  /// The NVIDIA driver release, present for a proprietary-stack card whose
+  /// release the host supplied. Every other card leaves the field empty. A
+  /// proprietary card whose release the host couldn't supply does the same. The
+  /// report omits the field instead of showing an empty value.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub driver_version: Option<String>,
   /// The driver the kernel bound to this card.
@@ -42,19 +42,18 @@ pub struct AnalyzeCard {
   pub userspace: String,
   /// The card's maker identity, as readable text.
   pub vendor_id: String,
-  /// The card's maker named in words, reading as unknown when the identity isn't
-  /// worth recognizing on sight.
+  /// The card's maker named in words, reading as unknown when the identity
+  /// deserves no recognition on sight.
   pub vendor_name: String,
 }
 
 impl AnalyzeCard {
   /// Turns a card probe into the record the report shows, checking its libraries
-  /// across every requested architecture. The results are pruned to the
-  /// architectures that carry something for this card, so the report doesn't
-  /// clutter a 64-bit host with empty 32-bit rows; a card with unrecognized
-  /// userspace contributes no results, only its identity. For a proprietary-stack
-  /// card, the driver release is read from the first architecture that can supply
-  /// it.
+  /// across every requested architecture. The results prune to the architectures
+  /// that carry something for this card so the report doesn't clutter a 64-bit
+  /// host with empty 32-bit rows. A card with unrecognized userspace contributes
+  /// no results beyond its identity. For a proprietary-stack card, the driver
+  /// release comes from the first architecture that can supply it.
   pub fn from_dri(card: &DriCard, arches: &[&'static Arch], path_dir_host: &Path) -> AnalyzeCard {
     let archs: Vec<EntryAnalyzeCard> = if matches!(card.userspace, UserspaceDriver::Unknown) {
       Vec::new()
@@ -95,19 +94,19 @@ impl AnalyzeCard {
 
 /// One architecture's row in a card's report: which of the graphics libraries
 /// that card expects the host could offer for that architecture and which it
-/// couldn't. The display-ready form of one architecture's result.
+/// couldn't. This presents one architecture's result in display-ready form.
 #[derive(Serialize)]
 pub struct EntryAnalyzeCard {
   /// The expected graphics libraries the host couldn't offer for this
-  /// architecture — the gaps the user would hit.
+  /// architecture, the gaps the user would hit.
   pub missing: Vec<String>,
   /// The expected graphics libraries the host carries for this architecture.
   pub present: Vec<String>,
-  /// Which architecture this row is about.
+  /// Which architecture this row concerns.
   pub tuple: String,
 }
 
-/// The card row is a straight projection of the shared availability result — the
+/// The card row projects the shared availability result straight through: the
 /// same three facts under the report's field names. Naming the projection once
 /// here keeps the report from restating the result's shape by hand.
 impl From<ArchAvailability> for EntryAnalyzeCard {
@@ -126,8 +125,8 @@ mod tests {
   use crate::internal::report::{Format, Report};
   use std::path::PathBuf;
 
-  /// A hand-made card record — the probe's output, fixed — pushed
-  /// through the report shaping and both render forms, pinning the
+  /// A hand-made card record with the fixed output of the probe, pushed
+  /// through the report shaping and both render forms. It pins the
   /// `analyze gpu` output bytes without needing a real device tree.
   fn card_fixed() -> DriCard {
     DriCard {
@@ -142,9 +141,8 @@ mod tests {
 
   #[test]
   fn from_dri_shapes_identity_for_display() {
-    // No fixture host tree carries the Mesa libraries, so the result
-    // rows prune to empty; the identity half of the record is what
-    // this pins.
+    // No fixture host tree contains the Mesa libraries, so the result
+    // rows prune to empty. This test pins the identity half of the record.
     let tmp = tempfile::tempdir().unwrap();
     let arches = vec![crate::arch::Arch::by_tuple("x86_64-linux-gnu").unwrap()];
     let analysis = AnalyzeCard::from_dri(&card_fixed(), &arches, tmp.path());
