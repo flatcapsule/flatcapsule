@@ -5,3 +5,27 @@ if ! cargo fmt -- --check; then
   echo "error: unformatted Rust code. Run 'cargo fmt' and try again." >&2
   exit 1
 fi
+
+# Git commits the index while this hook reads the working tree. Refuse when a
+# staged file changed again after staging, so the linted tree matches the commit.
+if git status --porcelain | grep -qE '^(MM|AM|RM) '; then
+  echo "error: a staged file was modified after staging; stage it again." >&2
+  git status --porcelain | grep -E '^(MM|AM|RM) ' >&2
+  exit 1
+fi
+
+command -v vale >/dev/null || {
+  echo "error: vale not found. Install it with your package manager." >&2
+  exit 1
+}
+
+mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR -- '*.md' '*.rs')
+if [ "${#files[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+if [ ! -d .vale/styles ]; then
+  vale sync
+fi
+
+vale --config=.vale.ini "${files[@]}"
