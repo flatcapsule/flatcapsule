@@ -10,7 +10,7 @@ tags:
 
 # Run vkcube with the GPU Capsule
 
-In this tutorial we will build a driverless rootfs and a driverless Docker image. We will watch `vkcube` fail in both and then capture the host's GPU stack against each rootfs. Then we will run the same `vkcube` under bubblewrap and under Docker and watch it render. By the end you will have seen FlatCapsule do its core job: make a hardware-accelerated 3D application work inside a sandboxed rootfs that carries no drivers of its own.
+In this tutorial we will take a driverless Debian rootfs through bubblewrap. Then we repeat the same steps with a driverless Docker image. For each, we will watch `vkcube` fail and capture the host's GPU stack. Then we run the same `vkcube` again and watch it render. By the end you will have seen FlatCapsule do its core job: make a hardware-accelerated 3D application work inside a sandboxed rootfs that carries no drivers of its own.
 
 ## Before we start
 
@@ -215,7 +215,7 @@ The same rootfs that failed two steps ago renders now, with the same files, the 
 
 ## Docker
 
-Docker runs the captured stack as a container. The bundle takes the form of a regular image, so the resolver needs the image's filesystem exported once. The same manifest then drives `docker run` instead of `bwrap`.
+Docker runs the captured stack as a container. The bundle takes the form of a regular image, so the resolver needs the image's filesystem exported once. The same manifest then drives `docker run`.
 
 ### Build the image
 
@@ -245,7 +245,7 @@ docker run --rm --device /dev/dri \
   vkcube-rootfs /usr/bin/vkcube
 ```
 
-vkcube fails with the same missing-ICD message as the bubblewrap baseline. That failure proves the image carries no driver.
+vkcube fails with a missing-ICD message, so the image carries no driver.
 
 ### Export the image rootfs
 
@@ -267,7 +267,7 @@ docker rm "$cid"
   --kind gpu
 ```
 
-Keep `--host-prefix /run/host`: the Docker run below binds the host filesystem at that path, as the bubblewrap run does.
+Keep `--host-prefix /run/host`: the Docker run below binds the host filesystem at that path.
 
 ### Run vkcube in the container
 
@@ -308,7 +308,7 @@ docker run --rm --device /dev/dri \
   vkcube-rootfs /usr/bin/vkcube
 ```
 
-A spinning cube appears, with the same `Selected GPU 0` line as the bubblewrap run. The same capture could drive another consumer unchanged, because the manifest records the decisions and leaves their application to that consumer. `docker/validate-docker-vkcube.sh` runs this whole sequence as a script.
+A spinning cube appears and vkcube prints `Selected GPU 0: <your GPU>`. The same capture could drive another consumer unchanged, because the manifest records the decisions and leaves their application to that consumer. `docker/validate-docker-vkcube.sh` runs this whole sequence as a script.
 
 ## Clean up
 
