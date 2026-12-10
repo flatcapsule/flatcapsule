@@ -6,92 +6,130 @@
 
 ---
 
-[Abstract](#abstract) · [Quickstart](#quickstart) · [Introduction](#introduction) · [Related work](#related-work) · [How it works](#how-it-works) · [License](#license)
+[Quickstart](#quickstart) · [Introduction](#introduction) · [Usage](#usage) · [How it works](#how-it-works) · [Related work](#related-work) · [License](#license)
 
-## Abstract
+---
 
-A self-contained application bundle can freeze one copy of almost every library it needs, but two stacks resist that treatment: the GPU driver's userspace half must match the kernel half shipped by the user's distribution, and the audio client libraries must match whichever sound server the host session runs — freeze stale copies and the application renders without acceleration or plays no sound. FlatCapsule reads the host and the bundle's own rootfs, decides per library which side carries the newer public interface, and emits a per-architecture tree of symlinks into the host plus a `manifest` that a sandbox runtime — bubblewrap, systemd-nspawn, an OCI runtime — binds at launch. It keeps glibc and its loader as a matched set, rewrites Vulkan ICD manifests so the loader finds the host drivers, and imports the audio client stack matched to the running sound server.
+FlatCapsule captures the host's GPU and audio userspace for a self-contained Linux bundle. A bundle freezes one copy of almost every library it needs, but two stacks resist that treatment. The GPU driver's userspace half matches the kernel module the host provides. The audio client libraries match the sound server the live session runs. FlatCapsule reads the host and the bundle's own rootfs and decides library by library which side carries the newer public interface. It then writes a per-architecture tree of symlinks plus a `manifest.json`. It keeps glibc and its loader together as a matched set and rewrites Vulkan ICD manifests so the loader finds the host drivers. It imports the audio client stack matched to the running server. FlatCapsule leaves the mounts to the consumer, so any consumer with bind-mount support applies the manifest, which keeps the output usable under bubblewrap, systemd-nspawn, or an OCI runtime. FlatCapsule targets people building portable bundles who cannot know the host's driver versions at build time.
 
 ## Quickstart
 
-Download the release binary for your architecture (`uname -m`; `x86_64`, `aarch64`, `armv7l`, `i686`, and `riscv64` are published). The binary is fully static with no interpreter dependency, so any Linux host runs it:
+This walkthrough builds a driverless Debian rootfs and captures the host's GPU stack against it. You need a Linux host with a working GPU, `bwrap`, and `jq`.
+
+Download the two static release binaries and mark them executable:
 
 ```bash
+curl -Lo flatroot https://github.com/flatroot/flatroot/releases/latest/download/flatroot-linux-$(uname -m)
 curl -Lo flatcapsule https://github.com/flatcapsule/flatcapsule/releases/latest/download/flatcapsule-linux-$(uname -m)
-chmod +x flatcapsule
+chmod +x flatroot flatcapsule
 ```
 
-Point `generate` at your bundle's rootfs and an output directory. It writes the per-architecture symlink trees and the `manifest.json` a consumer binds into the sandbox, reporting to stderr and leaving stdout empty:
+Build a Debian rootfs that carries `vkcube` and the Vulkan loader, with the GPU driver left to the host:
 
 ```bash
-# Capture both the GPU and audio stacks; architectures auto-detected from the rootfs
-./flatcapsule generate ./rootfs ./capture
+./flatroot --from debian:bookworm install -o ./rootfs vulkan-tools
 ```
 
+FlatRoot resolves the dependency closure and downloads the packages. It writes the tree to `./rootfs` as your user.
+
+Capture the host's GPU stack against that rootfs:
+
+```bash
+./flatcapsule generate ./rootfs ./capture --host / --host-prefix /run/host --kind gpu
 ```
-flatcapsule: kinds: gpu+audio
+
+FlatCapsule reads the rootfs and the host and keeps the host copies whose interfaces win. It writes the result to `./capture` and reports to stderr:
+
+```
+flatcapsule: kinds: gpu
 flatcapsule: arches: x86_64-linux-gnu
-flatcapsule: x86_64-linux-gnu: 58 captured, ld-linux override = /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
-flatcapsule: audio: detected server = Pipewire
+flatcapsule: x86_64-linux-gnu: <N> captured, ld-linux override = <path>
 flatcapsule: wrote manifest to ./capture/manifest.json
 ```
 
-`./capture/lib/<tuple>/` now holds one symlink per host-winning library, each pointing at the host's real file, alongside the rewritten Vulkan ICD manifests, the arranged audio stack, and `manifest.json`. A consumer reads that manifest and applies the binds; the contract it must honour is documented in [the resolver–consumer contract](https://flatcapsule.github.io/docs/master/explanation/resolver-consumer-contract/).
+The captured count and the loader path depend on the host and the rootfs. `./capture/lib/x86_64-linux-gnu/` holds one symlink per captured library. `./capture/etc/vulkan/icd.d/` holds the rewritten ICD manifests. `./capture/manifest.json` records the binds a consumer applies.
 
-Common variations:
+Apply that output under bubblewrap and run `vkcube`:
 
 ```bash
-# GPU only, one architecture
-./flatcapsule generate ./rootfs ./capture --kind gpu --arch x86_64-linux-gnu
+tuple=$(jq -r '.archs[0].tuple' ./capture/manifest.json)
+lib_rel=$(jq -r '.archs[0].path_dir_lib' ./capture/manifest.json)
+ld_src=$(jq -r '.archs[0].path_file_ld_linux_override' ./capture/manifest.json)
+ld_dst=$(jq -r '.archs[0].path_file_pt_interp_canonical' ./capture/manifest.json)
 
-# A multilib rootfs that runs both 64- and 32-bit binaries (e.g. Wine)
-./flatcapsule generate ./rootfs ./capture --arch x86_64-linux-gnu --arch i386-linux-gnu
+bwrap_args=(
+  --bind ./rootfs /
+  --proc /proc
+  --dev /dev
+  --dev-bind /dev/dri /dev/dri
+  --ro-bind /sys /sys
+  --tmpfs /tmp
+  --ro-bind /tmp/.X11-unix /tmp/.X11-unix
+  --setenv DISPLAY "$DISPLAY"
+  --setenv XAUTHORITY "/run/host${XAUTHORITY:-$HOME/.Xauthority}"
+  --ro-bind / /run/host
+  --ro-bind "./capture/$lib_rel" "/usr/lib/flatcapsule/$tuple"
+  --ro-bind ./capture/etc/vulkan/icd.d /etc/vulkan/icd.d
+  --setenv LD_LIBRARY_PATH "/usr/lib/flatcapsule/$tuple"
+)
+if [ "$ld_src" != "null" ]; then bwrap_args+=(--ro-bind "$ld_src" "$ld_dst"); fi
+
+bwrap "${bwrap_args[@]}" -- /usr/bin/vkcube
 ```
 
-For a full end-to-end walkthrough — build a rootfs, capture against it, and launch it under bubblewrap — follow the [Run vkcube in a driverless rootfs](https://flatcapsule.github.io/docs/master/tutorial/run-vkcube/) (GPU) and [Run Firefox in a soundless rootfs](https://flatcapsule.github.io/docs/master/tutorial/run-firefox/) (audio) tutorials.
-
-To build from source: `cargo build --release` (Rust with edition-2024 support). The published static binaries are produced by the two-stage build under [`docker/`](docker/) (`Dockerfile.build.toolchain` then `Dockerfile.build.release`), which cross-compiles each release architecture to a `-linux-musl` target and validates that the result has no `NEEDED` entries.
+A spinning cube appears and vkcube prints `Selected GPU 0: <your GPU>`. For the same output under Docker and the full walkthrough, continue with [Run vkcube in a driverless rootfs](https://flatcapsule.github.io/docs/master/tutorial/run-vkcube/).
 
 ## Introduction
 
-A GPU driver comes in two halves: a kernel module, shipped by the user's distribution, and a userspace library — Mesa, or the NVIDIA proprietary stack — that does the application's rendering by talking to that module over a private interface. The two are a matched pair, so the userspace half only works with the exact kernel module it was built for. A bundle that freezes its own copy of that userspace half therefore either mismatches the kernel driver on the machine it lands on — no acceleration, or an outright crash — or has no copy at all for that machine's hardware. Audio has the same shape one layer up: an application links the PulseAudio, ALSA, PipeWire, or JACK client APIs, but which sound server actually answers is a property of the live session, not of the bundle. In both cases the version that works exists only on the host, and can be neither predicted at build time nor frozen.
+A GPU driver comes in two halves. The user's distribution provides the kernel module. Mesa or the NVIDIA proprietary stack provides the userspace library, which renders for the application by talking to that kernel module over a private interface. Each half needs the exact kernel module that matches its build. A bundle that freezes its own copy of the userspace half breaks on a target machine whose kernel module differs: acceleration stops, or the program crashes. A machine with different hardware needs a different copy. Audio has the same shape one layer up: an application links the PulseAudio, ALSA, PipeWire, or JACK client APIs, and the live session decides which sound server answers. In both cases the version that works lives on the host, and the bundle takes it at launch.
 
 This project provides:
 
-1. **A per-library newest-interface decision.** For every library in the closure, three comparators run in order — exported version definitions (`DT_VERDEF`), then the full exported symbol set, then the filename version — and the side whose interface is a superset wins, so the captured stack is mixed-origin rather than an all-host or all-bundle mount.
-2. **A glibc matched-set with loader override.** glibc's members communicate through private symbols that change per release, so the family is captured all-from-host or all-from-rootfs, never mixed; when the host libc is taken, the manifest carries the matched `ld-linux` override the consumer must bind, because a captured libc without its loader crashes before `main`.
-3. **Vulkan ICD rewriting.** Vulkan drivers are `dlopen`ed by absolute path from ICD manifests, bypassing the library search path the capture controls; FlatCapsule rewrites those manifests to a bare basename so the loader falls through to the captured drivers.
-4. **Audio capture by client-library import.** A minimal rootfs often carries no audio client libraries at all, so it imports the host's — `libpulse`, `libasound`, `libpipewire` — matched to the running server, relocates the ALSA-to-server bridge plugins and PipeWire SPA support plugins into their loader-expected directories, emits an ALSA redirect, mirrors the host's audio data trees, and records the detected sound server. The server socket itself is bound by the consumer, not here.
-5. **A consumer-agnostic manifest.** The whole run reduces to a declarative `manifest.json` of binds and overrides; FlatCapsule performs none of them, so any consumer that can bind-mount can apply it.
+1. **A per-library newest-interface decision.** For every library in the closure, three comparators run in order (exported version definitions via `DT_VERDEF`, then the full exported symbol set, then the filename version), and the side with the wider interface wins. The captured stack then mixes host and bundle libraries in one tree.
+2. **A glibc matched-set with loader override.** glibc's members communicate through private symbols that change per release, so FlatCapsule takes the whole family from one side, the host or the rootfs. When FlatCapsule takes the host libc, the manifest carries the matched `ld-linux` override the consumer must bind, because a captured libc needs its matching loader, and a libc paired with the bundle's loader crashes before `main`.
+3. **Vulkan ICD rewriting.** Vulkan drivers load through `dlopen` from ICD manifests with an absolute path, bypassing the library search path FlatCapsule controls. FlatCapsule rewrites those manifests to a bare basename, so the loader reaches the captured drivers.
+4. **Audio client-library import.** A minimal rootfs contains the base packages, so FlatCapsule imports the host's (`libpulse`, `libasound`, `libpipewire`), matched to the running server. It moves the ALSA-to-server bridge plugins and PipeWire SPA support plugins into their loader-expected directories and emits an ALSA redirect. It mirrors the host's audio data trees and records the detected sound server. The consumer binds the server socket itself.
+5. **A consumer-agnostic manifest.** The output reduces to a declarative `manifest.json` of binds and overrides. FlatCapsule leaves the application to a consumer, so any tool that can bind-mount can apply it.
 
-## Related work
+## Usage
 
-What sets FlatCapsule apart is the combination it brings together in one static binary: a per-library newest-interface decision, a glibc matched-set with loader override, Vulkan ICD rewriting, audio capture by client-library import, and a consumer-agnostic manifest as the sole output. Each family below covers part of that ground, and within its own niche several remain the better choice.
+**GPU stack.** FlatCapsule walks the GPU closure and keeps the host copies whose interfaces win, so a driverless bundle renders through the host's. [Run vkcube in a driverless rootfs](https://flatcapsule.github.io/docs/master/tutorial/run-vkcube/)
 
-**Segregated-linking driver capsules.** [libcapsule](https://gitlab.collabora.com/vivek/libcapsule) and its `capsule-capture-libs` tool, as consumed by Valve's [pressure-vessel / Steam Linux Runtime](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools), are the direct prior art and the reference implementation at production scale: pressure-vessel "combines application-level libraries from the Steam Runtime with graphics drivers from the host operating system," takes "lower-level libraries such as libc, libdrm and libX11 … from either the host system or the container runtime, whichever one appears to be newer," keeps libc shared between the captured and runtime libraries, and exposes the result as a symlink `overrides` tree bind-mounted by bubblewrap with the host visible at `/run/host` — the same closure-walk, newest-interface decision, glibc matched-set, and symlink-tree output FlatCapsule performs. The difference is packaging and scope: pressure-vessel's capture is internal to the Steam Runtime launch path, whereas FlatCapsule emits a standalone, consumer-agnostic manifest and treats the audio stack as a first-class capture target. If you are shipping on Steam, pressure-vessel is the battle-tested choice.
+**Audio stack.** It imports the host's client libraries, matched to the live sound server and its ALSA and PipeWire plugins, so a soundless bundle still reaches the host's audio. [Run Firefox in a soundless rootfs](https://flatcapsule.github.io/docs/master/tutorial/run-firefox/)
 
-**Runtime and provider-slot driver stacks.** [Flatpak](https://docs.flatpak.org/en/latest/extension.html) supplies GPU userspace through `org.freedesktop.Platform.GL` extension points, auto-selecting a version-exact NVIDIA extension that matches the host kernel module, and Snap does the equivalent through the `gpu-2404` content interface whose [gpu-snap](https://github.com/canonical/gpu-snap) helper wires an ABI-matched `mesa-2404`/`nvidia-2404` provider into the consuming snap. Both are robust, widely deployed, and give exact host-driver matching for the proprietary NVIDIA case. Their unit of selection is a whole extension or provider chosen to match the host, not a per-library host-versus-bundle interface comparison, and they carry their own Mesa rather than reusing the host's; FlatCapsule instead decides library by library and mixes origins within one stack.
+**Both stacks.** A single run captures both closures at once, sharing one walk and one manifest. [CLI reference](https://flatcapsule.github.io/docs/master/reference/cli/)
 
-**Container GPU injection.** The [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit) (and the vendor-agnostic Container Device Interface spec it generates) injects the host NVIDIA userspace driver — matched to the host kernel module — into OCI containers so images need not know the driver version, and [Apptainer](https://apptainer.org/docs/user/main/gpu.html)'s `--nv`/`--rocm` and [Distrobox](https://github.com/89luca89/distrobox)'s `--nvidia` bind the host driver libraries into a container against a configured list. These are the industry standard for GPU-in-container, and CDI's declarative spec-of-mounts is the closest analog to FlatCapsule's manifest output. Because the host driver is authoritative (there is no bundled userspace copy to weigh it against), they mount it wholesale rather than deciding per library, are centred on NVIDIA, and do not treat glibc as a matched set. If you only need NVIDIA acceleration inside OCI containers, the NVIDIA Container Toolkit is purpose-built for exactly that.
-
-**Nix host-scan and provisioning.** [nix-gl-host](https://github.com/numtide/nix-gl-host) is the closest Nix relative on mechanism — it dynamically scans the host for the OpenGL/CUDA drivers and exposes them to a Nix-built binary through `LD_LIBRARY_PATH`, patching ELF runpaths for isolation — while [nixGL](https://github.com/nix-community/nixGL) takes the opposite path, wrapping a program with Nix-built Mesa/NVIDIA drivers (detecting the host NVIDIA version to build a matching derivation) rather than importing host libraries. Both solve host-kernel matching within the Nix world; neither performs a bundled-versus-host newest decision and both are GPU-only. If your application already lives in a Nix closure, these fit that world directly.
-
-**Audio bridging.** Every approach here, FlatCapsule included, ultimately reaches the host's sound server the same way — the client connects over the server's UNIX socket, which the sandbox must bind. What differs is where the *client libraries* come from. [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html)'s `--socket=pulseaudio` and PipeWire's `pw-container` ship the client libraries inside the sandbox's own runtime at a fixed version and forward the socket; FlatCapsule instead imports the host's client libraries — matched to the live server — and relocates the ALSA and SPA plugins those clients load by name, with the socket bind remaining the consumer's job exactly as it is for the socket-forwarding tools. Only pressure-vessel's general newest-library capture also brings in audio client libraries, and it does not specialise for it, so FlatCapsule's audio import has no close standalone equivalent. If your bundle already ships client libraries known to match the host's server, forwarding the socket alone is simpler; FlatCapsule earns its place when the bundle carries no client stack, or none guaranteed to match whatever server the host runs.
+**Architecture coverage.** One rootfs can run more than one architecture, and the output covers each architecture's libraries in its own tree. [CLI reference](https://flatcapsule.github.io/docs/master/reference/cli/)
 
 ## How it works
 
-A capture runs one pipeline per architecture: start from the seed libraries, walk the closure, compare each library against the bundle, and capture the host copies that win — then, for a GPU capture, rewrite the Vulkan ICDs, and for an audio capture, run the audio post-walk (relocate the plugins, detect the sound server, emit the ALSA redirect, mirror the data trees) — and finally write `manifest.json`. Both post-walks draw on the single shared closure walk.
+FlatCapsule writes a per-architecture directory of symlinks that point at the host's libraries, plus a `manifest.json` that lists what a sandbox must bind. It builds that output in a fixed order, starting from the bundle's root filesystem and the host filesystem.
 
-The seed libraries are the entry points a stack is reached through — the vendor-neutral GL/EGL/Vulkan/VA-API/DRM names for GPU, the client APIs for audio — plus the libraries that no static record references because they are loaded by name at runtime (Mesa's Vulkan ICDs, the ALSA bridge and PipeWire SPA plugins), which are seeded explicitly. The walk follows `DT_NEEDED` from those seeds to build the closure; the same walk serves both stacks, so a combined run does not retrace shared dependencies.
+It begins by detecting the architectures the root filesystem can execute, because each architecture carries its own libraries. From there it collects the libraries the graphics and audio stacks need, starting with the client libraries the application links and following each library's dependencies.
 
-For every library that exists on both sides, FlatCapsule compares the host copy against the bundle's and takes only the newer one, so the result is a mix rather than a wholesale host mount. Take a host whose Mesa is newer than the bundle's but whose `libstdc++` is older: the host Mesa is captured and the bundle keeps its own `libstdc++`. Mounting the whole host `/usr/lib` instead would have dragged the older `libstdc++` in and broken the bundle's newer libraries that depend on it.
+Once it has the full set, FlatCapsule compares every library that exists in both the bundle and the host. The comparison has three steps, in order. It looks at the exported version definitions, then the full exported symbol set, then the filename version, and the copy with the newer interface wins. A newer host Mesa replaces the bundle's, while a newer bundled `libstdc++` stays. glibc stays the one exception. Its libraries arrive as one release and share private symbols, so FlatCapsule takes the entire family from one side and never mixes host and bundle copies. When the host's glibc wins, the manifest records the host's program loader (`ld-linux`), because a glibc started by the bundle's loader crashes before `main`.
 
-glibc is the one exception to that per-library rule. Its parts — `libc.so.6`, `libm`, `libpthread`, and the rest — ship as a single release and talk to one another through private symbols, so pairing a host `libc.so.6` with a bundled `libm` crashes the program before it starts. FlatCapsule decides `libc.so.6` first and then takes the entire glibc family from that same side. When it takes the host's, it also captures the host's program loader, because a host libc started by the bundle's loader would fail before `main`.
+After the comparison, each requested stack gets its own work. For the GPU stack, FlatCapsule rewrites the Vulkan driver manifests, replacing the absolute library path with a bare filename, so the Vulkan loader finds the captured driver through its normal search path. For the audio stack, it imports the host's client libraries (`libpulse`, `libasound`, `libpipewire`) matched to the live sound server, then copies the host's ALSA bridge and PipeWire SPA plugins into the output directory, in the directories those client libraries load them from, along with the host's audio configuration trees.
 
-FlatCapsule writes files and mounts nothing itself: a run produces a directory of symlinks and a single `manifest.json` saying what to bind and where. Applying those binds is the consumer's job — which is why one capture works unchanged under bubblewrap, systemd-nspawn, or an OCI runtime.
+At the end, FlatCapsule writes the symlinks and the manifest. The consumer applies the binds in the manifest, so the same output works unchanged under bubblewrap, systemd-nspawn, or an OCI runtime.
 
-The full module-by-module breakdown is in the [architecture](https://flatcapsule.github.io/docs/master/architecture/packages/) and [explanation](https://flatcapsule.github.io/docs/master/explanation/) docs.
+The [architecture](https://flatcapsule.github.io/docs/master/architecture/packages/) and [explanation](https://flatcapsule.github.io/docs/master/explanation/) docs cover each stage in depth.
+
+## Related work
+
+FlatCapsule stands apart through the combination it brings together in one static binary. That combination covers a per-library newest-interface decision, a glibc matched-set with loader override, Vulkan ICD rewriting, audio client-library import, and a consumer-agnostic manifest as the sole output. Each family below covers part of that ground, and within its own niche some remain the better choice.
+
+**Segregated-linking driver capsules.** [libcapsule](https://gitlab.collabora.com/vivek/libcapsule) and its `capsule-capture-libs` tool, as Valve's [pressure-vessel / Steam Linux Runtime](https://gitlab.steamos.cloud/steamrt/steam-runtime-tools) consumes them, provide the direct prior art and the production-scale reference: pressure-vessel "combines application-level libraries from the Steam Runtime with graphics drivers from the host operating system," takes lower-level libraries such as libc, libdrm and libX11 from whichever side, host or container runtime, appears newer. It keeps libc shared between the captured and runtime libraries and exposes the result as a symlink `overrides` tree bind-mounted by bubblewrap with the host visible at `/run/host`. That tree carries the same closure walk, newest-interface decision, glibc matched-set, and symlink output FlatCapsule produces. The difference comes down to packaging and scope: pressure-vessel keeps that work inside the Steam Runtime launch path, whereas FlatCapsule emits a standalone, consumer-agnostic manifest and treats the audio stack as a first-class target. If you distribute on Steam, pressure-vessel remains the battle-tested choice.
+
+**Runtime and provider-slot driver stacks.** [Flatpak](https://docs.flatpak.org/en/latest/extension.html) supplies GPU userspace through `org.freedesktop.Platform.GL` extension points, auto-selecting a version-exact NVIDIA extension that matches the host kernel module, and Snap achieves the same result through the `gpu-2404` content interface whose [gpu-snap](https://github.com/canonical/gpu-snap) helper wires an ABI-matched `mesa-2404`/`nvidia-2404` provider into the consuming snap. Both approaches see wide deployment and give exact host-driver matching for the proprietary NVIDIA case. Their unit of selection picks a whole extension or provider to match the host, while FlatCapsule decides library by library and mixes origins within one stack. They also carry their own Mesa, so the host's Mesa stays out.
+
+**Container GPU injection.** The [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit), and the vendor-agnostic Container Device Interface spec it generates, injects the host NVIDIA userspace driver (matched to the host kernel module) into OCI containers so images need not know the driver version. [Apptainer](https://apptainer.org/docs/user/main/gpu.html)'s `--nv`/`--rocm` and [Distrobox](https://github.com/89luca89/distrobox)'s `--nvidia` bind the host driver libraries into a container against a configured list. These tools form the industry standard for GPU-in-container work, and CDI's declarative spec-of-mounts offers the closest analog to FlatCapsule's manifest output. Because the host driver stays authoritative, they mount it wholesale as one unit, glibc included, and centre on NVIDIA. If you need NVIDIA acceleration inside OCI containers, the NVIDIA Container Toolkit does that.
+
+**Nix host scanning and provisioning.** [nix-gl-host](https://github.com/numtide/nix-gl-host) comes closest to FlatCapsule's mechanism on the Nix side. It scans the host for the OpenGL/CUDA drivers and exposes them to a Nix-built binary through `LD_LIBRARY_PATH` while patching ELF runpaths for isolation. [nixGL](https://github.com/nix-community/nixGL) takes the opposite path. It wraps a program with Nix-built Mesa/NVIDIA drivers (and detects the host NVIDIA version to build a matching derivation). Both solve host-kernel matching within the Nix world. Both keep to Nix-built drivers and cover the GPU. If your application already lives in a Nix closure, these fit that world directly.
+
+**Audio bridging.** Every approach here, FlatCapsule included, reaches the host's sound server through the same step. The client connects over the server's UNIX socket, which the sandbox must bind. The approaches differ in where the *client libraries* come from. [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html)'s `--socket=pulseaudio` and PipeWire's `pw-container` provide the client libraries inside the sandbox's own runtime at a fixed version and forward the socket. FlatCapsule instead imports the host's client libraries, matched to the live server, and moves the ALSA and SPA plugins those clients load by name. The consumer binds the socket. Pressure-vessel's general newest-library pass also brings in audio client libraries, inside its general closure. FlatCapsule's audio import stands apart as a dedicated step. If your bundle already provides client libraries that match the host's server, forwarding the socket alone stays simpler. FlatCapsule proves worthwhile when the bundle needs the host's client stack, or when the builder would rather the host supply it.
+
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).
